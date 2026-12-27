@@ -47,7 +47,14 @@ var reticle := Panel.new()
 var yaw := 0.0
 var pitch := -0.90
 var loose := {}
+const DOUBLE_JUMP_BEANS := 10_000
+const JUMP_SPEED := 11.0
+const GRAVITY := 30.0
+# Keep player on the ground plane for collision and placement checks.
 var player := Vector3(0,0,4)
+var jump_height := 0.0
+var jump_velocity := 0.0
+var jumps_used := 0
 var camera := Camera3D.new()
 var batch := MultiMesh.new()
 var beans: Array[RigidBody3D] = []
@@ -349,7 +356,7 @@ func update_view():
 		item.modulate.a = alpha
 	# Rise over the mound so the eye and carried beans stay above its surface.
 	var rise := maxf(0.0,(radii[0]-player.length())*0.54-1.7)
-	camera.position = player+Vector3.UP*(5.2+rise)
+	camera.position = player+Vector3.UP*(5.2+rise+jump_height)
 	if pan.visible:
 		position_pan()
 
@@ -488,6 +495,9 @@ func _unhandled_input(event):
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.physical_keycode:
+			KEY_SPACE:
+				if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+					jump()
 			KEY_ESCAPE:
 				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED else Input.MOUSE_MODE_CAPTURED
 			KEY_C:
@@ -685,6 +695,20 @@ func show_hand():
 		var pose := Transform3D(Basis.from_euler(Vector3(1.5,0,0.42)).scaled(Vector3.ONE*0.52),Vector3(0.88+(i%2)*0.47,-0.65-floorf(i/2.0)*0.33,-1.72)*SIZE)
 		attach_visual(held[i],camera).transform = pose
 
+func jump():
+	var limit := 2 if delivered.size() >= DOUBLE_JUMP_BEANS else 1
+	if jumps_used < limit:
+		jump_velocity = JUMP_SPEED
+		jumps_used += 1
+
+func advance_jump(dt: float):
+	jump_velocity -= GRAVITY * dt
+	jump_height += jump_velocity * dt
+	if jump_height <= 0.0:
+		jump_height = 0.0
+		jump_velocity = 0.0
+		jumps_used = 0
+
 func _physics_process(dt):
 	if not finished:
 		elapsed += dt
@@ -692,6 +716,10 @@ func _physics_process(dt):
 			machine.tick(dt)
 		for worker in workers:
 			step_worker(worker,dt)
+		if jumps_used:
+			advance_jump(dt)
+			if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+				update_view()
 		if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 			var move := Vector3(float(Input.is_physical_key_pressed(KEY_D))-float(Input.is_physical_key_pressed(KEY_A)),0,float(Input.is_physical_key_pressed(KEY_S))-float(Input.is_physical_key_pressed(KEY_W)))
 			player += move.normalized().rotated(Vector3.UP,yaw)*dt*10
@@ -718,7 +746,8 @@ func _physics_process(dt):
 			hint.text = "%d × %s     /     %s" % [held.size(),NAMES[k-1],action]
 		else:
 			var b = aimed()
-			hint.text = "Click to pick up  ·  "+NAMES[b.get_meta("shade")] if b else "WASD move    ·    Right click zoom    ·    Click to pick up    ·    Esc cursor"
+			var jump_hint := "double jump" if delivered.size() >= DOUBLE_JUMP_BEANS else "jump"
+			hint.text = "Click to pick up  ·  "+NAMES[b.get_meta("shade")] if b else "WASD move  ·  Space %s  ·  Right click zoom  ·  Click to pick up  ·  Esc cursor" % jump_hint
 		machine_hint()
 		for b in loose:
 			loose[b].position = b.position + Vector3.UP*0.25
