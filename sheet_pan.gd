@@ -4,14 +4,10 @@ const CAPACITY := 30
 const WIDTH := 2.56
 const DEPTH := WIDTH * 9.0 / 16.0
 const LIP := DEPTH / 2.0 - 0.022
-const ROWS := 6
-const COLUMN_STEP := 0.235
-const GAP := 0.07
+const CORNERS := [Vector2(-1,-1),Vector2(1,-1),Vector2(-1,1),Vector2(1,1)]
 const BED := 0.061
 var cargo := []
 var paths := {}
-var swaps := []
-var applied := 0
 var sorted_count := 0.0
 var ready_to_empty := false
 
@@ -47,72 +43,97 @@ func piece(at: Vector3, size: Vector3, tint: String):
 	model.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(model)
 
+var center_slots: Array[Vector3] = []
+
+# Keep the same landing spots throughout the scoop and subsequent sorting.
+func scatter_center():
+	# Work in bean lengths and widths so the spacing follows the bean shape.
+	var bounds := Vector2(0.45/0.214,0.59/0.15)
+	var points: Array[Vector2] = []
+	for i in CAPACITY:
+		points.append(Vector2(randf_range(-1,1),randf_range(-1,1))*bounds)
+	# Separate close neighbors without snapping them to rows.
+	for step in 100:
+		var settled := true
+		for i in points.size():
+			for j in i:
+				var delta := points[i]-points[j]
+				if delta.length_squared() >= 1.002:
+					continue
+				settled = false
+				var push := (delta.normalized()*1.01-delta)*0.55
+				points[i] = (points[i]+push).clamp(-bounds,bounds)
+				points[j] = (points[j]-push).clamp(-bounds,bounds)
+		if settled:
+			break
+	center_slots.clear()
+	for point in points:
+		center_slots.append(Vector3(point.x*0.214,BED,point.y*0.15))
+	center_slots.sort_custom(func(a,b): return a.length_squared() < b.length_squared())
+
+func center_slot(i: int) -> Vector3:
+	if center_slots.is_empty():
+		scatter_center()
+	return center_slots[i]
+
+func corner_slot(shade: int, i: int) -> Vector3:
+	var corner: Vector2 = CORNERS[shade]
+	# Stack unusually large groups in layers of twelve inside the rim.
+	var layer := floori(i/12.0)
+	var col := i%3
+	var row := floori((i%12)/3.0)
+	return Vector3(corner.x*(1.116-col*0.222+randf_range(-0.006,0.006)),BED+layer*0.094,corner.y*(0.563-row*0.155+randf_range(-0.008,0.008)))
+
 func fill(beans: Array):
 	cargo = beans
 	ready_to_empty = false
 	sorted_count = 0
-	var groups := [[],[],[],[],[]]
+	paths.clear()
+	var picks := []
+	var burgundy := []
 	for i in cargo.size():
 		var b = cargo[i]
-		groups[b.get_meta("shade")].append(b)
-		paths[b] = [Vector3.ZERO,randf_range(-0.65,0.65)]
-	# Reserve enough columns for each shade, even for a single-color scoop.
-	var width := 0.0
-	for group in groups:
-		if group:
-			width += ceili(float(group.size())/ROWS)*COLUMN_STEP+GAP
-	var x := (COLUMN_STEP+GAP-width)/2
-	var order := 0
-	var ordered := []
-	for group in groups:
-		if group.is_empty():
-			continue
-		for j in group.size():
-			var row_count := mini(ROWS,group.size()-ROWS*floori(float(j)/ROWS))
-			var target := Vector3(x+floori(float(j)/ROWS)*COLUMN_STEP,BED,(j%ROWS-(row_count-1)*0.5)*0.21)
-			paths[group[j]].append_array([target,order])
-			ordered.append(group[j])
-			order += 1
-		x += ceili(float(group.size())/ROWS)*COLUMN_STEP+GAP
-
-	# Plan exchanges on a copy so every paused bean has its own space.
-	swaps.clear()
-	applied = 0
-	var occupied := cargo.duplicate()
-	for i in cargo.size():
-		paths[cargo[i]][0] = paths[ordered[i]][2]
-	for i in cargo.size():
-		var target = ordered[i]
-		var j := occupied.find(target)
-		swaps.append([target,occupied[i]])
-		occupied[j] = occupied[i]
-		occupied[i] = target
+		if b.get_meta("shade") < CORNERS.size():
+			picks.append(b)
+		else:
+			burgundy.append(b)
+		paths[b] = {
+			"start": center_slot(i),
+			"angle": randf_range(-0.42,0.42),
+			"bend": randf_range(-0.09,0.09),
+			"lift": randf_range(0.105,0.16),
+			"end_angle": randf_range(-0.22,0.22)
+		}
+	picks.shuffle()
+	var counts := [0,0,0,0]
+	for i in picks.size():
+		var b = picks[i]
+		var shade: int = b.get_meta("shade")
+		paths[b].target = corner_slot(shade,counts[shade])
+		paths[b].order = i
+		counts[shade] += 1
+	# Close gaps in the center in original pickup order.
+	for i in burgundy.size():
+		var path: Dictionary = paths[burgundy[i]]
+		path.target = center_slot(i)
+		path.order = picks.size()+i
 
 func advance(dt: float, speed: float, sorting: bool, carried: Dictionary):
 	if sorting and not ready_to_empty:
 		sorted_count = minf(cargo.size(),sorted_count+dt*speed)
 		ready_to_empty = sorted_count >= cargo.size()
-	while applied < int(sorted_count):
-		var pair = swaps[applied]
-		var old = paths[pair[0]][0]
-		paths[pair[0]][0] = paths[pair[1]][0]
-		paths[pair[1]][0] = old
-		applied += 1
 	for b in cargo:
-		var path = paths[b]
-		var pos: Vector3 = path[0]
-		var angle: float = 0.0 if path[3] < applied else path[1]
-		if not ready_to_empty:
-			var pair = swaps[applied]
-			var side: int = pair.find(b)
-			if side >= 0:
-				var t := smoothstep(0,1,sorted_count-applied)
-				pos = pos.lerp(paths[pair[1-side]][0],t)
-				pos.y += sin(t*PI)*(0.19 if side==0 else 0.015)
-				if side==0:
-					angle *= 1-t
-		var pose := Transform3D(Basis(Vector3.UP,angle),pos)
-		carried[b].transform = pose
+		var path: Dictionary = paths[b]
+		var t := smoothstep(0.0,0.92,sorted_count-path.order)
+		var start: Vector3 = path.start
+		var target: Vector3 = path.target
+		var pos := start.lerp(target,t)
+		var arc := sin(PI*t)*minf(1.0,start.distance_to(target)*3.0)
+		pos.y += arc*path.lift
+		pos.z += arc*path.bend
+		var angle := lerpf(path.angle,path.end_angle,t)
+		carried[b].transform = Transform3D(Basis(Vector3.UP,angle),pos)
+
 func unload(shade: int) -> Array:
 	var group := []
 	if ready_to_empty:
@@ -122,6 +143,7 @@ func unload(shade: int) -> Array:
 				cargo.erase(b)
 				paths.erase(b)
 	if cargo.is_empty():
+		center_slots.clear()
 		ready_to_empty = false
 		sorted_count = 0
 	return group
