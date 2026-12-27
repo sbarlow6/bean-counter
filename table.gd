@@ -1,0 +1,1334 @@
+extends Node3D
+
+@export var minimum_beans := 51000
+@export var maximum_beans := 53000
+@export var grab_prices := [2, 4, 6]
+@export var hire_price := 100
+@export var load_seconds := 0.5
+@export var travel_seconds := 2.0
+@export_group("White Sheet Pan")
+@export_range(0,10000,1) var pan_price := 30
+@export_range(0,86,1) var pan_down_angle_degrees := 35.0
+@export_range(0.1,60,0.1) var pan_beans_per_second := 6.0
+var pan := preload("res://sheet_pan.gd").new()
+var pan_button := Button.new()
+var pan_owned := false
+const REACH_TIME := 0.32
+const SWEEP_TIME := 0.42
+const LIFT_TIME := 0.46
+var scooping := false
+var scoop_time := 0.0
+var contact := Transform3D.IDENTITY
+var gathered := []
+var pickups := {}
+@export_group("Arduino sorter")
+@export_range(0,10000,1) var sorter_price := 100
+@export var speed_prices := Vector3i(25, 50, 100)
+@export_range(0,10000,1) var delivery_price := 150
+@export_range(0,10000,1) var input_price := 100
+@export_group("Optical sorter")
+@export_range(0,10000,1) var optical_price := 500
+const Optical := preload("res://sorter/optical.gd")
+var optical_button := Button.new()
+const Machine := preload("res://sorter/machine.gd")
+var machines := []
+var preview_machine: Machine
+var carrying: Machine
+var sorter_button := Button.new()
+var COUNT: int
+const COLORS := ["ffe3af","eab05c","cf6436","a52420","521126"]
+const NAMES := ["Cream","Honey","Copper","Ruby","Burgundy"]
+const SIZE := 0.2
+const REACH := 7.0
+var piles := [[],[],[],[],[]]
+var signs := []
+var counters := []
+var reticle := Panel.new()
+var yaw := 0.0
+var pitch := -0.90
+var loose := {}
+var player := Vector3(0,0,4)
+var camera := Camera3D.new()
+var batch := MultiMesh.new()
+var beans: Array[RigidBody3D] = []
+var active := {}
+var held: Array = []
+var carried := {}
+var header := Panel.new()
+var stats := Label.new()
+var elapsed := 0.0
+
+# Sweep an oval cross-section along a curved spine, narrowing at the hilum.
+func bean_point(i: int, j: int) -> Vector3:
+	var t := PI * (i / 14.0 - 0.5)
+	var u := sin(t)
+	var angle := TAU * j / 10.0
+	var side := cos(angle)
+	var fullness := cos(t) * (1.0 + 0.32 * u * u)
+	# Tuck the inner edge in while keeping the outer arc continuous.
+	var inset := 0.085 * exp(-6.5 * u * u) * pow(maxf(side, 0.0), 2.0)
+	return Vector3(0.52 * u, 0.23 * fullness * sin(angle),
+		0.095 * u * u - 0.025 + fullness * (0.29 * side - inset))
+
+func bean_mesh() -> ArrayMesh:
+	var surface := SurfaceTool.new()
+	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in 15:
+		for j in 10:
+			var p := bean_point(i, j)
+			var along := bean_point(i+1,j) - bean_point(i-1,j)
+			var across := bean_point(i,j+1) - bean_point(i,j-1)
+			var normal := along.cross(across).normalized()
+			if i == 0 or i == 14:
+				normal = Vector3(signf(p.x),0,0)
+			surface.set_normal(normal)
+			var hilum := i >= 6 and i <= 8 and j == 0
+			surface.set_color(Color(0.82,0.76,0.72) if hilum else Color.WHITE)
+			surface.add_vertex(p*SIZE)
+	for i in 14:
+		for j in 10:
+			var a := i * 10 + j
+			var b := i * 10 + (j+1)%10
+			for index in [a,b,a+10,b,b+10,a+10]:
+				surface.add_index(index)
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.roughness = 0.54
+	surface.set_material(mat)
+	return surface.commit()
+
+func box(pos: Vector3, size: Vector3, visible_mesh := false):
+	var wall := StaticBody3D.new()
+	add_child(wall)
+	wall.position = pos
+	var collider := CollisionShape3D.new()
+	var shape := BoxShape3D.new()
+	shape.size = size
+	collider.shape = shape
+	wall.add_child(collider)
+	if visible_mesh:
+		var visual := MeshInstance3D.new()
+		var mesh := BoxMesh.new()
+		mesh.size = size
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = Color("284943")
+		mesh.material = mat
+		visual.mesh = mesh
+		wall.add_child(visual)
+
+func _ready():
+	COUNT = randi_range(minimum_beans,maximum_beans)
+	add_child(camera)
+	camera.add_child(pan)
+	pan.hide()
+	camera.fov = 78
+	camera.far = 90
+	update_view()
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	var env := Environment.new()
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color("fff4e9")
+	env.ambient_light_energy = 0.28
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color("a9ceca")
+	env.fog_enabled = true
+	env.fog_density = 0.003
+	env.fog_light_color = Color("a9ceca")
+	camera.environment = env
+	var sun := DirectionalLight3D.new()
+	add_child(sun)
+	sun.rotation_degrees = Vector3(-57,-35,0)
+	sun.shadow_enabled = true
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+	sun.directional_shadow_max_distance = 55
+	sun.light_energy = 0.58
+	box(Vector3(0,-0.5,0),Vector3(150,1,150),true)
+	for side in [-1,1]:
+		box(Vector3(31*side,1,0),Vector3(1,2,62),true)
+		box(Vector3(0,1,31*side),Vector3(62,2,1),true)
+	make_pile()
+	rings.append(make_ring(0))
+	for i in 5:
+		centers.append(Vector3.FORWARD.rotated(Vector3.UP,deg_to_rad(86-i*43))*18.5)
+		radii.append(0.0)
+		rings.append(make_ring(i+1))
+		make_sign(i)
+	layout()
+	build_ui()
+	build_shop()
+	shade_layer.hide()
+	refresh()
+func restart():
+	get_tree().reload_current_scene()
+
+func make_pile():
+	var visual := MultiMeshInstance3D.new()
+	batch.transform_format = MultiMesh.TRANSFORM_3D
+	batch.use_colors = true
+	batch.mesh = bean_mesh()
+	batch.instance_count = COUNT
+	visual.multimesh = batch
+	add_child(visual)
+	var shape := CapsuleShape3D.new()
+	shape.radius = 0.248*SIZE
+	shape.height = 1.02*SIZE
+	# Fill staggered layers from the core out, with irregular edges.
+	slots.clear()
+	var extent := ceilf(pow(COUNT*0.57,1.0/3.0))+1.0
+	var rows := ceili(extent/0.65)
+	var cols := ceili(extent/1.05)
+	for layer in ceili(extent/0.86):
+		for row in range(-rows,rows+1):
+			for col in range(-cols,cols+1):
+				var x := (col + 0.5 * (row & 1)) * 1.05
+				var z := row * 0.65 + (layer % 2) * 0.28
+				if Vector2(x,z).length() + layer * 0.86 < extent:
+					slots.append(Vector3(x,layer,z))
+	slots.shuffle()
+	slots.sort_custom(func(a,b): return Vector2(a.x,a.z).length()+a.y*0.86 < Vector2(b.x,b.z).length()+b.y*0.86)
+	var shades := []
+	for i in COUNT:
+		shades.append(randi()%5)
+	# Keep the totals close while leaving the exact breakdown a mystery.
+	for i in range(COUNT-50):
+		shades[i] = i%5
+	shades.shuffle()
+	for i in COUNT:
+		var p := slots[i]
+		var body := RigidBody3D.new()
+		body.freeze = true
+		body.gravity_scale = 3.0
+		body.linear_damp = 2.8
+		body.angular_damp = 4.0
+		body.collision_layer = 2
+		body.collision_mask = 11
+		var hit := CollisionShape3D.new()
+		hit.shape = shape
+		hit.rotation.z = PI/2
+		body.add_child(hit)
+		body.position = Vector3(p.x,0.25+p.y*0.498,p.z)*SIZE
+		body.rotation.y = randf_range(-0.44,0.44) + PI * (randi()%2)
+		body.rotation.x = randf_range(-0.22,0.22)
+		body.set_meta("id",i)
+		add_child(body)
+		beans.append(body)
+		source.append(body)
+		body.set_meta("basis",body.basis)
+		slots[i] = Vector3(p.x,0.25+p.y*0.498,p.z)*SIZE
+		batch.set_instance_transform(i,body.transform)
+		body.set_meta("shade",shades[i])
+		batch.set_instance_color(i,Color(COLORS[shades[i]]))
+
+
+var slots: Array[Vector3] = []
+var source := []
+var delivered := []
+var rings := []
+var centers := [Vector3.ZERO]
+var radii := [0.0]
+var workers := []
+var coins := 0
+var capacity := 1
+var finished := false
+var flights := {}
+var recent_reward: Label
+var ui := CanvasLayer.new()
+var upgrade := Button.new()
+const WORKER_PURCHASES := false
+var hire := Button.new()
+var balance := Label.new()
+var hint := Label.new()
+var progress := ProgressBar.new()
+
+func make_ring(index):
+	var ring := MeshInstance3D.new()
+	var mesh := TorusMesh.new()
+	mesh.inner_radius = 0.992 if index == 0 else 0.98
+	mesh.outer_radius = 1.01
+	mesh.rings = 120
+	mesh.ring_segments = 6
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = Color("81aea0" if index == 0 else COLORS[index-1])
+	mesh.material = mat
+	ring.mesh = mesh
+	add_child(ring)
+	return ring
+
+func render_body(body):
+	batch.set_instance_transform(body.get_meta("id"),body.transform)
+
+func home(body) -> Vector3:
+	return centers[body.get_meta("shade")+1] + slots[body.get_meta("slot")]
+
+func settle(body):
+	active.erase(body)
+	body.freeze = true
+	body.linear_velocity = Vector3.ZERO
+	body.angular_velocity = Vector3.ZERO
+	# Only completed piles use assigned slots. Free beans keep their resting pose.
+	if body.get_meta("done",false):
+		body.transform = Transform3D(body.get_meta("basis"),home(body))
+	render_body(body)
+
+func layout():
+	for k in 6:
+		var pile = source if k==0 else piles[k-1]
+		var p := slots[maxi(0,pile.size()-1)]/SIZE
+		radii[k] = maxf(0.75 if k==0 else 3.2,SIZE*(Vector2(p.x,p.z).length()+(p.y-0.25)*0.86/0.498+0.65))
+		rings[k].mesh.inner_radius = 1.01 - 0.19/radii[k]
+		rings[k].position = centers[k]
+		rings[k].scale = Vector3(radii[k],1,radii[k])
+
+func wake(body):
+	body.freeze = false
+	body.sleeping = false
+	active[body] = 0.0
+
+# Use Jolt's spatial index instead of scanning every bean per grab.
+func nearby(pos: Vector3, half_size: Vector3) -> Array:
+	var shape := BoxShape3D.new()
+	shape.size = half_size*2
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.shape = shape
+	query.transform.origin = pos
+	query.collision_mask = 2|8
+	return get_world_3d().direct_space_state.intersect_shape(query,512)
+
+func take(body, disturb := true):
+	# A pickup removes exactly one body. Release its neighbors and the
+	# column above it, including any beans that were resting on that column.
+	if loose.has(body):
+		loose[body].queue_free()
+		loose.erase(body)
+	else:
+		source.erase(body)
+	if disturb:
+		for hit in nearby(body.position+Vector3.UP*6*SIZE,Vector3(1.8,6.7,1.8)*SIZE):
+			var other = hit.collider
+			if other == body:
+				continue
+			var offset: Vector3 = (other.position - body.position)/SIZE
+			if offset.y >= -0.62 and offset.x*offset.x + offset.z*offset.z < 3.24:
+				wake(other)
+	active.erase(body)
+	flights.erase(body)
+	body.collision_layer = 0
+	body.collision_mask = 0
+	body.freeze = true
+
+func make_sign(i):
+	var board := Node3D.new()
+	add_child(board)
+	board.position = centers[i+1]*1.34
+	board.look_at(Vector3.ZERO,Vector3.UP,true)
+	var post := BoxMesh.new()
+	post.size = Vector3(0.24,6,0.24)
+	part(board,post,Vector3(0,3,0),Color("774525"))
+	var plate := BoxMesh.new()
+	plate.size = Vector3(5.8,3.9,0.25)
+	part(board,plate,Vector3(0,6,0),Color("173c36"))
+	var sample = part(board,batch.mesh,Vector3(0,6.55,0.74),Color(COLORS[i]))
+	sample.rotation_degrees = Vector3(90,0,18)
+	sample.scale = Vector3.ONE*2.7/SIZE
+	var caption := Label3D.new()
+	board.add_child(caption)
+	caption.position = Vector3(0,4.91,0.17)
+	caption.font_size = 64
+	caption.pixel_size = 0.012
+	caption.modulate = Color("fff1cf")
+	signs.append(caption)
+
+func update_view():
+	camera.fov = 32 if not carrying and not preview_machine and not pan.visible and held.is_empty() and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) else 78
+	camera.rotation = Vector3(pitch,yaw,0)
+	
+	# Keep the rim and its contents clear of the scoreboard at steep angles.
+	var alpha := 1.0 - smoothstep(1.12,1.28,-pitch) if pan.visible and not finished else 1.0
+	for item in [header,stats,balance,progress] + counters:
+		item.modulate.a = alpha
+	# Rise over the mound so the eye and carried beans stay above its surface.
+	var rise := maxf(0.0,(radii[0]-player.length())*0.54-1.7)
+	camera.position = player+Vector3.UP*(5.2+rise)
+	if pan.visible:
+		position_pan()
+
+func aimed():
+	var from := camera.position
+	var ray := PhysicsRayQueryParameters3D.create(from,from-camera.basis.z*REACH,2|4|8)
+	var hit := get_world_3d().direct_space_state.intersect_ray(ray)
+	# A growing sorted pile can cover a missed drop. Its marker remains selectable.
+	if loose:
+		var nearest := REACH
+		var selected = null
+		for b in loose:
+			var offset: Vector3 = b.position - from
+			var depth := offset.dot(-camera.basis.z)
+			if depth <= 0 or offset.length() > nearest:
+				continue
+			if offset.cross(camera.basis.z).length() < 0.1 or (loose[b].position-from).cross(camera.basis.z).length() < 0.27:
+				selected = b
+				nearest = offset.length()
+		if selected:
+			return selected
+	if hit.is_empty() or hit.collider.get_meta("done",false) or flights.has(hit.collider):
+		return null
+	return hit.collider
+
+func pick():
+	var anchor = aimed()
+	if not anchor or not (source.has(anchor) or loose.has(anchor)):
+		return
+	var pos: Vector3 = anchor.position
+	var shade = anchor.get_meta("shade")
+	for i in capacity:
+		if i > 0:
+			anchor = null
+			var best := 12.25*SIZE*SIZE
+			for hit in nearby(pos,Vector3.ONE*3.5*SIZE):
+				var b = hit.collider
+				if held.has(b):
+					continue
+				if b.get_meta("shade") != shade or flights.has(b) or camera.position.distance_to(b.position)>REACH+0.5:
+					continue
+				var d := pos.distance_squared_to(b.position)
+				if d < best:
+					best = d
+					anchor = b
+			if not anchor:
+				break
+		take(anchor)
+		held.append(anchor)
+	layout()
+	refresh()
+	show_hand()
+
+func landing() -> Vector3:
+	var forward := -camera.basis.z
+	var reach := 4.5
+	if forward.y < -0.01:
+		reach = minf(reach,camera.position.y*Vector2(forward.x,forward.z).length()/-forward.y)
+	return player+Vector3.FORWARD.rotated(Vector3.UP,yaw)*reach
+
+func zone() -> int:
+	var point := landing()
+	for k in range(1,6):
+		if point.distance_to(centers[k]) <= radii[k] or player.distance_to(centers[k]) < radii[k]:
+			return k
+	return 0
+
+func drop():
+	var group := held
+	for b in group:
+		release_visual(b)
+	held = []
+	if zone() == group[0].get_meta("shade")+1:
+		deposit(group)
+		return
+
+	# Misses are a separate pool. Only the player can recover these beans.
+	var target := landing().clamp(Vector3(-28,0,-28),Vector3(28,0,28))
+	for i in group.size():
+		var b = group[i]
+		var spread := camera.basis.x*(i-(group.size()-1)*0.5)*1.08*SIZE
+		var start := camera.position + Vector3.FORWARD.rotated(Vector3.UP,yaw)*0.9 + spread
+		b.transform = Transform3D(b.get_meta("basis"),start)
+		b.continuous_cd = true
+		b.collision_layer = 8
+		b.collision_mask = 15
+		b.gravity_scale = 3
+		var marker := Label3D.new()
+		marker.text = "▼"
+		marker.modulate = Color("ffdb77")
+		marker.font_size = 52
+		marker.pixel_size = 0.008
+		marker.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		marker.no_depth_test = true
+		add_child(marker)
+		loose[b] = marker
+		wake(b)
+		b.linear_velocity = (target + spread - start).slide(Vector3.UP)*3.05
+		b.angular_velocity = Vector3(1.2,0.5,2.0)
+		render_body(b)
+	refresh()
+
+func deposit(group):
+	var pile = piles[group[0].get_meta("shade")]
+	var before := delivered.size()
+	for b in group:
+		b.set_meta("slot",pile.size())
+		b.set_meta("done",true)
+		pile.append(b)
+		delivered.append(b)
+	layout()
+	for b in group:
+		b.gravity_scale = 3
+		b.collision_layer = 4
+		b.collision_mask = 15
+		var start := batch.get_instance_transform(b.get_meta("id"))
+		flights[b] = [start,0.0,0.24+randf()*0.13]
+		b.position = home(b)
+		for other in loose:
+			if other.position.distance_squared_to(b.position) < 4.0:
+				wake(other)
+	@warning_ignore("integer_division")
+	var earned := delivered.size()/5 - before/5
+	coins += earned
+	reward(group.size(),earned)
+	refresh()
+	if delivered.size() == COUNT:
+		finish()
+
+func _unhandled_input(event):
+	if selected_machine:
+		if event is InputEventKey and event.pressed and event.physical_keycode == KEY_ESCAPE:
+			close_shop()
+		return
+	if finished:
+		return
+	if event is InputEventKey and event.pressed and not event.echo:
+		match event.physical_keycode:
+			KEY_ESCAPE:
+				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED else Input.MOUSE_MODE_CAPTURED
+			KEY_C:
+				coins += 100
+				refresh()
+			KEY_B: buy_sorter()
+			KEY_O: buy_sorter(true)
+			KEY_P: toggle_pan()
+			KEY_G: buy_grab()
+			KEY_H: buy_worker()
+			KEY_R: restart()
+	if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+		if event is InputEventMouseButton and event.pressed:
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+		return
+	if event is InputEventMouseMotion:
+		var sensitivity := 0.0025*camera.fov/78.0
+		yaw -= event.screen_relative.x*sensitivity
+		pitch = clampf(pitch-event.screen_relative.y*sensitivity,-1.52,1.45)
+		update_view()
+	elif event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT and event.pressed:
+		if machine_action():
+			return
+		if pan.visible:
+			use_pan()
+		elif held:
+			drop()
+		else:
+			pick()
+
+
+func toggle_pan():
+	if finished or held or pan.cargo or scooping or carrying or preview_machine:
+		return
+	if not pan_owned:
+		if coins < pan_price:
+			return
+		coins -= pan_price
+		pan_owned = true
+	pan.visible = not pan.visible
+	update_view()
+	refresh()
+
+func use_pan():
+	if scooping:
+		return
+	if pan.cargo:
+		var group := pan.unload(zone()-1)
+		for b in group:
+			release_visual(b)
+		if group:
+			deposit(group)
+		return
+	if source.is_empty():
+		return
+	var anchor = aimed()
+	var pos: Vector3
+	if anchor and source.has(anchor):
+		pos = anchor.position
+	elif pitch < 0 and landing().length() <= radii[0] and camera.position.length() <= REACH:
+		pos = landing()
+	else:
+		return
+	# Lock the stroke to the selected surface, even if the player turns.
+	if not anchor or loose.has(anchor):
+		var best := INF
+		for b in source:
+			var distance := pos.distance_squared_to(b.position)
+			if distance < best and camera.position.distance_to(b.position) <= REACH:
+				best = distance
+				anchor = b
+		if best == INF:
+			return
+		pos = anchor.position
+	contact = Transform3D(Basis(Vector3.UP,yaw),pos)
+	scooping = true
+	scoop_time = 0.0
+	refresh()
+
+func sweep_fraction() -> float:
+	return clampf((scoop_time-REACH_TIME)/SWEEP_TIME,0,1)
+
+func position_pan():
+	pan.follow_pitch(pitch,camera.fov)
+	if not scooping:
+		return
+	var t := sweep_fraction()
+	var lifted := smoothstep(REACH_TIME+SWEEP_TIME,REACH_TIME+SWEEP_TIME+LIFT_TIME,scoop_time)
+	var lip := contact * Vector3(0,-0.1-0.045*sin(PI*t),0.37-t*0.86)
+	lip.y = maxf(0.02,lip.y)
+	var tilt := contact.basis * Basis(Vector3.RIGHT,-0.28+0.23*t)
+	var stroke := Transform3D(tilt,lip-tilt*Vector3(0,0.06,-pan.LIP))
+	var weight := smoothstep(0,REACH_TIME,scoop_time)*(1-lifted)
+	pan.transform = pan.transform.interpolate_with(camera.global_transform.affine_inverse()*stroke,weight)
+	pan.position.y -= 0.28*sin(PI*weight)
+
+func sweep_beans():
+	# Query only the strip touched by the leading edge, in the pan's frame.
+	var quota := mini(pan.CAPACITY,ceili(pan.CAPACITY*(sweep_fraction()+0.08)))
+	if gathered.size() >= quota:
+		return
+	var shape := BoxShape3D.new()
+	shape.size = Vector3(pan.WIDTH-0.15,0.28,0.20)
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.shape = shape
+	query.transform = pan.global_transform.translated_local(Vector3(0,0.14,-pan.LIP))
+	query.collision_mask = 2
+	var hits := get_world_3d().direct_space_state.intersect_shape(query,160)
+	for hit in hits:
+		var b = hit.collider
+		if pickups.has(b) or b.collision_layer != 2:
+			continue
+		# The rim hides the cut. Animate only beans that reach the tray.
+		var start: Transform3D = pan.global_transform.affine_inverse()*b.global_transform
+		take(b,false)
+		attach_visual(b,pan)
+		gathered.append(b)
+		pickups[b] = [scoop_time,start]
+		if gathered.size() >= quota:
+			break
+
+func advance_scoop(dt):
+	scoop_time += dt
+	position_pan()
+	var end := REACH_TIME+SWEEP_TIME
+	if scoop_time >= REACH_TIME and scoop_time <= end:
+		sweep_beans()
+	if scoop_time > end and gathered and pan.cargo.is_empty():
+		pan.fill(gathered.duplicate())
+		layout()
+	for i in gathered.size():
+		var b = gathered[i]
+		var start: Transform3D = pickups[b][1]
+		var t := smoothstep(0,0.23,scoop_time-pickups[b][0])
+		var dest := Vector3((i%10-4.5)*0.23,pan.BED,(floori(i/10.0)-1)*0.36)
+		var angle := 0.0
+		if pan.cargo:
+			var settle := smoothstep(end,end+LIFT_TIME,scoop_time)
+			dest = dest.lerp(pan.paths[b][0],settle)
+			angle = pan.paths[b][1]*settle
+		var pose := start.interpolate_with(Transform3D(Basis(Vector3.UP,angle),dest),t)
+		pose.origin.y += sin(t*PI)*0.22
+		carried[b].transform = pose
+	hint.text = "Scooping    ·    %d / %d" % [gathered.size(),pan.CAPACITY]
+	if scoop_time >= end+LIFT_TIME:
+		scooping = false
+		gathered.clear()
+		pickups.clear()
+		refresh()
+
+func update_pan(dt):
+	if scooping:
+		advance_scoop(dt)
+		return
+	if pan.cargo.is_empty():
+		hint.text = "Click the mixed pile to scoop 30 beans   ·   P for hands"
+		return
+	var sorting := -rad_to_deg(pitch) >= pan_down_angle_degrees
+	pan.advance(dt,pan_beans_per_second,sorting,carried)
+	if not pan.ready_to_empty:
+		var action := "Sorting" if sorting else "Look down at least %d° to sort" % pan_down_angle_degrees
+		hint.text = "%s    ·    %d / %d" % [action,int(pan.sorted_count),pan.cargo.size()]
+		return
+	var counts := [0,0,0,0,0]
+	for b in pan.cargo:
+		counts[b.get_meta("shade")] += 1
+	var k := zone()-1
+	if k >= 0 and counts[k]:
+		hint.text = "Click to deliver %d %s beans" % [counts[k],NAMES[k]]
+	else:
+		var remaining := PackedStringArray()
+		for i in 5:
+			if counts[i]:
+				remaining.append("%s %d" % [NAMES[i],counts[i]])
+		hint.text = "Visit a matching pile    ·    "+"   /   ".join(remaining)
+
+# Carried meshes inherit camera motion immediately, including mouse events
+# between physics ticks. Only the world copy participates in the big batch.
+func attach_visual(b, parent: Node3D) -> MeshInstance3D:
+	var model = part(parent,batch.mesh,Vector3.ZERO,Color(COLORS[b.get_meta("shade")]))
+	model.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	carried[b] = model
+	batch.set_instance_transform(b.get_meta("id"),Transform3D(Basis.IDENTITY,Vector3.DOWN*100))
+	return model
+
+func release_visual(b):
+	var model: MeshInstance3D = carried[b]
+	batch.set_instance_transform(b.get_meta("id"),global_transform.affine_inverse()*model.global_transform)
+	model.hide()
+	model.queue_free()
+	carried.erase(b)
+
+func show_hand():
+	for i in held.size():
+		var pose := Transform3D(Basis.from_euler(Vector3(1.5,0,0.42)).scaled(Vector3.ONE*0.52),Vector3(0.88+(i%2)*0.47,-0.65-floorf(i/2.0)*0.33,-1.72)*SIZE)
+		attach_visual(held[i],camera).transform = pose
+
+func _physics_process(dt):
+	if not finished:
+		elapsed += dt
+		for machine in machines:
+			machine.tick(dt)
+		for worker in workers:
+			step_worker(worker,dt)
+		if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+			var move := Vector3(float(Input.is_physical_key_pressed(KEY_D))-float(Input.is_physical_key_pressed(KEY_A)),0,float(Input.is_physical_key_pressed(KEY_S))-float(Input.is_physical_key_pressed(KEY_W)))
+			player += move.normalized().rotated(Vector3.UP,yaw)*dt*10
+			player = player.clamp(Vector3(-29,0,-29),Vector3(29,0,29))
+			for machine in machines:
+				var local: Vector3 = machine.to_local(player)
+				var spine := Vector3(0,0,clampf(local.z,-2.0,0.0))
+				var offset := local-spine
+				if offset.length()<3.25:
+					player = machine.to_global(spine+offset.normalized()*3.25)
+			for machine in machines:
+				if machine.rover:
+					var delta: Vector3 = player-machine.rover.position
+					if delta.length() < 1.35:
+						player = machine.rover.position+delta.normalized()*1.35
+			update_view()
+		if pan.visible:
+			update_pan(dt)
+		elif held:
+			var k = held[0].get_meta("shade")+1
+			var action := "Click to drop"
+			if zone():
+				action = "Click to sort" if zone()==k else "Wrong pile · Click to drop"
+			hint.text = "%d × %s     /     %s" % [held.size(),NAMES[k-1],action]
+		else:
+			var b = aimed()
+			hint.text = "Click to pick up  ·  "+NAMES[b.get_meta("shade")] if b else "WASD move    ·    Right click zoom    ·    Click to pick up    ·    Esc cursor"
+		machine_hint()
+		for b in loose:
+			loose[b].position = b.position + Vector3.UP*0.25
+		if loose:
+			hint.text += "    ·    %d loose" % loose.size()
+	# Ease the handoff into the next free slot, then let gravity settle it.
+	for b in flights.keys():
+		var f = flights[b]
+		f[1] += dt
+		var t := minf(1.0,f[1]/f[2])
+		var goal := home(b)+Vector3.UP*1.2*SIZE
+		var pose: Transform3D = f[0].interpolate_with(Transform3D(b.get_meta("basis"),goal),t)
+		pose.origin.y += sin(PI*t)*1.65
+		batch.set_instance_transform(b.get_meta("id"),pose)
+		if t >= 1:
+			flights.erase(b)
+			b.transform = pose
+			b.linear_velocity = Vector3.ZERO
+			wake(b)
+	for b in active.keys():
+		render_body(b)
+		if held.has(b):
+			continue
+		active[b] += dt
+		var resting: bool = active[b] > 1.25 and b.linear_velocity.length_squared() < 0.01 and b.angular_velocity.length_squared() < 0.12
+		if b.sleeping or resting or (b.get_meta("done",false) and active[b] > 1.15):
+			settle(b)
+
+func buy_grab():
+	if finished or capacity > grab_prices.size() or coins < grab_prices[capacity-1]:
+		return
+	coins -= grab_prices[capacity-1]
+	capacity += 1
+	refresh()
+
+func part(parent,mesh,pos,color):
+	var model := MeshInstance3D.new()
+	model.mesh = mesh
+	parent.add_child(model)
+	model.position = pos
+	var material := StandardMaterial3D.new()
+	material.albedo_color = color
+	model.material_override = material
+	return model
+
+func buy_worker():
+	if not WORKER_PURCHASES or finished or coins < hire_price:
+		return
+	coins -= hire_price
+	var cart := Node3D.new()
+	add_child(cart)
+	var person := CapsuleMesh.new()
+	person.radius = 0.42
+	person.height = 1.75
+	part(cart,person,Vector3(-0.49,0.9,1.14),Color("ffe1a3"))
+	var bin := BoxMesh.new()
+	bin.size = Vector3(1.72,0.55,1.22)
+	part(cart,bin,Vector3(0,0.55,0),Color("965432"))
+	var wheel := CylinderMesh.new()
+	wheel.top_radius = 0.28
+	wheel.bottom_radius = 0.28
+	wheel.height = 0.18
+	for side in [-1,1]:
+		part(cart,wheel,Vector3(0.48,0.29,side*0.62),Color("252e2c")).rotation.x = PI/2
+	var lane := (workers.size()%2*2-1)*(1.6+1.7*floorf(workers.size()/2.0))
+	var w := { "cart":cart,"cargo":[],"phase":0,"time":0.0,"lane":lane,"shade":workers.size()%5 }
+	workers.append(w)
+	cart.position = dock(w,0)
+	refresh()
+
+func dock(w,k):
+	var direction: Vector3 = centers[w.shade+1].normalized()
+	return direction*(radii[0]+0.9 if k==0 else 18.5-radii[w.shade+1]-0.8)+direction.cross(Vector3.UP)*w.lane
+
+func step_worker(w,dt):
+	w.time += dt
+	match w.phase:
+		0:
+			w.cart.position = dock(w,0)
+			if w.time >= load_seconds and source.size():
+				w.time = 0.0
+				var b = null
+				for j in range(source.size()-1,-1,-1):
+					if source[j].get_meta("shade")==w.shade:
+						b = source[j]
+						break
+				if not b:
+					if w.cargo:
+						w.phase = 1
+					else:
+						w.shade = source.back().get_meta("shade")
+					return
+				take(b)
+				w.cargo.append(b)
+				layout()
+				refresh()
+			if w.cargo.size()==20 or (source.is_empty() and w.cargo.size()):
+				w.phase = 1
+				w.time = 0.0
+		1,3:
+			var t := smoothstep(0,travel_seconds,w.time)
+			w.cart.position = dock(w,0).lerp(dock(w,1),t if w.phase==1 else 1-t)
+			if w.time >= travel_seconds:
+				w.phase = (w.phase+1)%4
+				w.time = 0.0
+		2:
+			if w.time >= 0.5:
+				deposit(w.cargo)
+				w.cargo = []
+				w.phase = 3
+				w.time = 0.0
+	for i in w.cargo.size():
+		var b = w.cargo[i]
+		var pos = w.cart.position+Vector3((i%4-1.5)*0.4,1+floorf(i/12.0)*0.26,(floori(i/4.0)%3-1)*0.36)
+		batch.set_instance_transform(b.get_meta("id"),Transform3D(Basis.IDENTITY,pos))
+func style(color):
+	var panel := StyleBoxFlat.new()
+	panel.bg_color = Color(color)
+	panel.set_corner_radius_all(14)
+	return panel
+
+func place(control,anchor,pos,size,font_size,parent=ui):
+	parent.add_child(control)
+	control.set_anchors_and_offsets_preset(anchor)
+	control.position += pos
+	control.custom_minimum_size = size
+	control.size = size
+	control.add_theme_font_size_override("font_size",font_size)
+	if control is Label:
+		control.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		control.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		control.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		control.add_theme_color_override("font_color",Color("fff1cf"))
+	if control is Button:
+		control.focus_mode = Control.FOCUS_NONE
+		for state in ["normal","hover","pressed","disabled"]:
+			var shade = {"normal":"ffce72","hover":"ffe2a1","pressed":"efb453","disabled":"23443e"}[state]
+			control.add_theme_stylebox_override(state,style(shade))
+			control.add_theme_color_override("font_"+("" if state=="normal" else state+"_")+"color",Color("bdd3c8" if state=="disabled" else "23392e"))
+
+func build_ui():
+	add_child(ui)
+	var banner := header
+	place(banner,Control.PRESET_CENTER_TOP,Vector2(-400,0),Vector2(800,125),16)
+	banner.add_theme_stylebox_override("panel",style("12362ff4"))
+	for i in 5:
+		var counter := Label.new()
+		place(counter,Control.PRESET_CENTER_TOP,Vector2(-376+i*152,77),Vector2(144,38),18)
+		counters.append(counter)
+		var swatch := ColorRect.new()
+		place(swatch,Control.PRESET_CENTER_TOP,Vector2(-380+i*152,89),Vector2(12,15),14)
+		swatch.color = Color(COLORS[i])
+		swatch.reparent(header)
+	place(reticle,Control.PRESET_CENTER,Vector2(-3,-3),Vector2(6,6),12)
+	reticle.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var dot = style("fff9df")
+	dot.border_color = Color("102422")
+	dot.set_border_width_all(1)
+	reticle.add_theme_stylebox_override("panel",dot)
+	place(stats,Control.PRESET_CENTER_TOP,Vector2(-360,12),Vector2(420,46),27)
+	place(balance,Control.PRESET_CENTER_TOP,Vector2(60,12),Vector2(300,46),25)
+	balance.add_theme_color_override("font_color",Color("ffcf73"))
+	place(progress,Control.PRESET_CENTER_TOP,Vector2(-295,54),Vector2(590,7),12)
+	progress.add_theme_font_size_override("font_size",1)
+	progress.show_percentage = false
+	progress.max_value = COUNT
+	progress.add_theme_stylebox_override("background",style("23443e"))
+	progress.add_theme_stylebox_override("fill",style("ffcf73"))
+	place(hint,Control.PRESET_CENTER_BOTTOM,Vector2(-450,-132),Vector2(900,40),20)
+	place(upgrade,Control.PRESET_CENTER_BOTTOM,Vector2(-461,-91),Vector2(230,70),18)
+	place(hire,Control.PRESET_CENTER_BOTTOM,Vector2(-17,-91),Vector2(270,70),18)
+	place(pan_button,Control.PRESET_CENTER_BOTTOM,Vector2(-218,-91),Vector2(324,70),18)
+	pan_button.pressed.connect(toggle_pan)
+	place(sorter_button,Control.PRESET_CENTER_BOTTOM,Vector2(120,-98),Vector2(331,38),16)
+	place(optical_button,Control.PRESET_CENTER_BOTTOM,Vector2(120,-56),Vector2(331,38),16)
+	optical_button.pressed.connect(buy_sorter.bind(true))
+	sorter_button.pressed.connect(buy_sorter)
+	hint.add_theme_constant_override("outline_size",7)
+	upgrade.pressed.connect(buy_grab)
+	hire.pressed.connect(buy_worker)
+
+func refresh():
+	if selected_machine: refresh_shop()
+	optical_button.text = "[O] Optical sorter   /   %d coins" % optical_price
+	optical_button.disabled = coins < optical_price or not hands_free() or carrying!=null or preview_machine!=null
+	sorter_button.text = "[B] Arduino sorter   /   %d coins" % sorter_price
+	sorter_button.disabled = coins < sorter_price or not hands_free() or carrying!=null or preview_machine!=null
+	pan_button.disabled = carrying!=null or preview_machine!=null or scooping or (not pan_owned and coins < pan_price) or not pan.cargo.is_empty() or not held.is_empty()
+	pan_button.text = "[P] White Sheet Pan   /   %d coins" % pan_price
+	if pan_owned:
+		pan_button.text = "[P] Use hands" if pan.visible else "[P] Equip White Sheet Pan"
+	if scooping:
+		pan_button.text = "Scooping…"
+	elif pan.cargo:
+		pan_button.text = "White Sheet Pan   ·   %d / 30" % pan.cargo.size()
+	stats.text = "%s / %s beans counted" % [delivered.size(),COUNT]
+	progress.value = delivered.size()
+	balance.text = "%d coins    ·    %d / 5" % [coins,delivered.size()%5]
+	upgrade.disabled = capacity > grab_prices.size() or coins < grab_prices[capacity-1]
+	upgrade.text = "Grab 4   /   Max" if capacity > grab_prices.size() else "[G] Grab %d   /   %d coins" % [capacity+1,grab_prices[capacity-1]]
+	hire.visible = WORKER_PURCHASES
+	hire.disabled = not WORKER_PURCHASES or coins < hire_price
+	hire.text = "[H] Hire worker   /   %d coins" % hire_price
+	for i in 5:
+		counters[i].text = "%s  %d" % [NAMES[i],piles[i].size()]
+		signs[i].text = counters[i].text
+
+func reward(n,earned):
+	if is_instance_valid(recent_reward):
+		recent_reward.queue_free()
+	var label := Label.new()
+	recent_reward = label
+	var pos := get_viewport().get_visible_rect().size*0.5+Vector2.DOWN*85
+	place(label,Control.PRESET_TOP_LEFT,pos-Vector2(140,35),Vector2(280,50),29)
+	label.text = "+%d" % n
+	if earned:
+		label.text += "    +%d coin%s" % [earned,"s" if earned>1 else ""]
+	label.add_theme_color_override("font_outline_color",Color("23392e"))
+	label.add_theme_constant_override("outline_size",7)
+	var rise := label.create_tween()
+	rise.tween_property(label,"position:y",label.position.y-55,0.85)
+	rise.parallel().tween_property(label,"modulate:a",0,0.45).set_delay(0.4)
+	rise.tween_callback(label.queue_free)
+
+func finish():
+	if selected_machine: close_shop()
+	finished = true
+	if preview_machine: preview_machine.hide()
+	update_view()
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	reticle.hide()
+	hint.hide()
+	var panel := Panel.new()
+	place(panel,Control.PRESET_CENTER,Vector2(-250,-175),Vector2(500,350),18)
+	panel.add_theme_stylebox_override("panel",style("193c36"))
+	var result := Label.new()
+	place(result,Control.PRESET_CENTER,Vector2(-240,-152),Vector2(480,202),26)
+	result.text = "All %d beans counted!\n\nTime   %02d:%02d\nCoins earned   %d\nWorkers hired   %d" % [COUNT,floori(elapsed/60),int(elapsed)%60,floori(COUNT/5.0),workers.size()]
+	var again := Button.new()
+	place(again,Control.PRESET_CENTER,Vector2(-130,76),Vector2(260,66),23)
+	again.text = "Play again"
+	again.pressed.connect(restart)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+func hands_free() -> bool:
+	return not scooping and held.is_empty() and pan.cargo.is_empty()
+
+func buy_sorter(optical := false):
+	var cost := optical_price if optical else sorter_price
+	if finished or carrying or preview_machine or coins<cost or not hands_free():
+		return
+	coins -= cost
+	pan.hide()
+	preview_machine = Optical.new() if optical else Machine.new()
+	add_child(preview_machine)
+	preview_machine.build(self)
+	update_preview()
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	refresh()
+
+func update_preview():
+	var dist := clampf(5.2/tan(maxf(0.1,-pitch)),7.0,12)
+	var pos := player+Vector3.FORWARD.rotated(Vector3.UP,yaw)*dist
+	preview_machine.position = pos
+	preview_machine.rotation.y = yaw
+	var rear := pos + Vector3.FORWARD.rotated(Vector3.UP,yaw)*2.0
+	var ok := maxf(absf(rear.x),absf(rear.z))<26 and maxf(absf(pos.x),absf(pos.z))<26
+	for i in 6:
+		if minf(pos.distance_to(centers[i]),rear.distance_to(centers[i]))<radii[i]+3.4:
+			ok = false
+	for m in machines:
+		if minf(pos.distance_to(m.position),rear.distance_to(m.position))<9:
+			ok = false
+	preview_machine.set_valid(ok)
+
+func jar_target() -> Array:
+	var best := INF
+	var result := []
+	for machine in machines:
+		for i in machine.sockets.size():
+			if machine.away(i) or (carrying and i!=0): continue
+			var pos: Vector3 = camera.to_local(machine.to_global(machine.sockets[i]))
+			var d := -pos.z
+			if d<=0 or d>10: continue
+			var miss := Vector2(pos.x,maxf(0,absf(pos.y)-0.34*machine.jar_scale)).length()
+			var score := Vector2(pos.x,pos.y).length()/d + d*0.001
+			if miss<0.53*machine.jar_scale and score<best:
+				best = score
+				result = [machine,i]
+	return result
+
+func aiming_at_rack() -> bool:
+	var origin := carrying.to_local(camera.position)
+	var dir := carrying.global_basis.inverse()*-camera.basis.z
+	return AABB(Vector3(-2.8,0,-2.7),Vector3(5.6,9.4,5.3)).intersects_segment(origin,origin+dir*10)!=null
+
+func can_fill() -> bool:
+	if source.is_empty() or pitch>=0: return false
+	var b = aimed()
+	return (b and source.has(b)) or (landing().length()<=radii[0] and camera.position.length()<=REACH)
+
+func fill_jar(machine: Machine):
+	var jar: Array = machine.contents[0]
+	var count := mini(machine.capacity-jar.size(),source.size())
+	# Source order is randomized within the pile's layers; remove surface beans.
+	for i in count:
+		var b = source.back()
+		take(b,false)
+		batch.set_instance_transform(b.get_meta("id"),Transform3D(Basis.IDENTITY,Vector3.DOWN*100))
+		jar.append(b)
+	machine.refresh_jar(0)
+	layout()
+
+func over_source() -> bool:
+	return can_fill() or (pitch<0 and landing().length()<=radii[0] and camera.position.length()<=REACH)
+
+func pour_rejects(receiver: Machine, sender: Machine):
+	var feed: Array = receiver.contents[0]
+	var rejects: Array = sender.contents[2]
+	for j in mini(receiver.capacity-feed.size(),rejects.size()):
+		feed.append(rejects.pop_back())
+	receiver.refresh_jar(0)
+	sender.refresh_jar(2)
+
+func return_rejects(sender: Machine):
+	source.append_array(sender.contents[2])
+	sender.contents[2].clear()
+	sender.refresh_jar(2)
+	# Hand pickups can leave gaps. Repack before reusing pile slots.
+	for j in source.size():
+		var bean = source[j]
+		bean.collision_layer = 2
+		bean.collision_mask = 11
+		bean.transform = Transform3D(bean.get_meta("basis"),slots[j])
+		settle(bean)
+	layout()
+	refresh()
+
+func machine_action() -> bool:
+	if preview_machine:
+		if preview_machine.valid:
+			preview_machine.place()
+			machines.append(preview_machine)
+			preview_machine = null
+			refresh()
+		return true
+	if carrying:
+		var k := carrying.taken
+		var beans_in_jar: Array = carrying.contents[k]
+		if k==2 and carrying is Optical and beans_in_jar:
+			var receiver := jar_target()
+			if receiver:
+				pour_rejects(receiver[0],carrying)
+				return true
+			var pile: int = carrying.single_color_pile()
+			if pile and zone() == pile:
+				empty_jar(carrying,k)
+				return true
+			if over_source():
+				return_rejects(carrying)
+				return true
+		elif k>0 and zone()==carrying.destination(k) and beans_in_jar:
+			empty_jar(carrying,k)
+			return true
+		elif k==0 and beans_in_jar.size()<carrying.capacity and can_fill():
+			fill_jar(carrying)
+			return true
+		if aiming_at_rack():
+			carrying.dock()
+			carrying = null
+			refresh()
+		return true
+	var selected := panel_target()
+	if selected:
+		open_shop(selected)
+		return true
+	var target := jar_target()
+	if target.is_empty(): return false
+	if not hands_free(): return true
+	var m: Machine = target[0]
+	var i: int = target[1]
+	if i==0 and m.contents[0]: return true
+	pan.hide()
+	m.detach(i)
+	carrying = m
+	update_view()
+	refresh()
+	return true
+
+func machine_hint():
+	if preview_machine:
+		update_preview()
+		hint.text = "Click to place the sorter" if preview_machine.valid else "Move the preview away from piles, walls and other sorters"
+	elif carrying:
+		var k := carrying.taken
+		var n: int = carrying.contents[k].size()
+		var action := "Click the sorter to reattach"
+		if k==0 and n==0: action = "Click the mixed pile to fill"
+		if k>0 and n: action = "Click the matching pile to deliver"
+		if carrying is Optical and k==2 and n:
+			action = "Click mixed pile or any sorter input"
+			if carrying.matching_pile:
+				action = "Click %s pile, mixed pile or sorter input" % NAMES[carrying.matching_pile-1]
+			var receiver := jar_target()
+			if receiver:
+				var space: int = receiver[0].capacity-receiver[0].contents[0].size()
+				action = "Click to pour %d" % mini(n,space) if space else "Input full"
+		elif aiming_at_rack(): action = "Click to reattach"
+		hint.text = "%s   %d / %d    ·    %s" % [carrying.jar_name(k),n,carrying.capacity,action]
+	elif panel_target():
+		hint.text = "Click for optical upgrades and color" if panel_target() is Optical else "Click for sorter upgrades"
+	elif hands_free():
+		var target := jar_target()
+		if target:
+			var i: int = target[1]
+			var n: int = target[0].contents[i].size()
+			var m: Machine = target[0]
+			var action := "Processing" if i==0 and n else "Click to take"
+			hint.text = "%s %s   ·   %d / %d" % [action,m.jar_name(i),n,m.capacity]
+
+func empty_jar(machine: Machine, k: int):
+	var group := machine.contents[k].duplicate() as Array
+	for j in group.size():
+		var start: Transform3D = machine.jars[k].global_transform * machine.displays[k].get_instance_transform(j)
+		batch.set_instance_transform(group[j].get_meta("id"),start)
+	machine.contents[k].clear()
+	machine.refresh_jar(k)
+	deposit(group)
+
+var selected_machine: Machine
+var shade_layer := ColorRect.new()
+var shop_title := Label.new()
+var shop_buttons := [Button.new(),Button.new(),Button.new()]
+var pickup_sliders := [HSlider.new(),HSlider.new()]
+var pickup_labels := [Label.new(),Label.new()]
+var color_choice := OptionButton.new()
+var reject_choice := OptionButton.new()
+var shop_panel := Panel.new()
+var shop_close := Button.new()
+var idle_delivery := CheckBox.new()
+
+func panel_target() -> Machine:
+	for m in machines:
+		var origin: Vector3 = m.to_local(camera.global_position)
+		var ray: Vector3 = m.global_basis.inverse() * -camera.global_basis.z
+		if origin.z > m.panel_bounds.position.z and m.panel_bounds.intersects_segment(origin,origin+ray*REACH) != null:
+			return m
+	return null
+
+func build_shop():
+	ui.add_child(shade_layer)
+	shade_layer.color = Color("081a20ab")
+	shade_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var panel := shop_panel
+	place(panel,Control.PRESET_CENTER,Vector2(-250,-290),Vector2(500,580),18,shade_layer)
+	panel.add_theme_stylebox_override("panel",style("12362f"))
+	place(shop_title,0,Vector2(16,12),Vector2(468,84),22,panel)
+	for i in 3:
+		place(shop_buttons[i],0,Vector2(24,100+42*i),Vector2(452,38),18,panel)
+		shop_buttons[i].pressed.connect(purchase.bind(i))
+	for i in 2:
+		var slider: HSlider = pickup_sliders[i]
+		place(pickup_labels[i],0,Vector2(24,230+64*i),Vector2(452,30),17,panel)
+		place(slider,0,Vector2(24,260+64*i),Vector2(452,26),16,panel)
+		slider.min_value = 1
+		slider.max_value = 100
+		slider.step = 1
+		slider.value_changed.connect(change_pickup.bind(i))
+	place(reject_choice,0,Vector2(24,366),Vector2(452,40),17,panel)
+	place(color_choice,0,Vector2(24,416),Vector2(452,40),17,panel)
+	for color in NAMES:
+		color_choice.add_item("Output color · "+color)
+	color_choice.item_selected.connect(change_color)
+	reject_choice.item_selected.connect(change_receiver)
+	place(idle_delivery,0,Vector2(24,464),Vector2(452,38),17,panel)
+	idle_delivery.text = "Automatically deliver when idle"
+	idle_delivery.toggled.connect(func(enabled: bool):
+		selected_machine.deliver_when_idle = enabled
+	)
+	var close := shop_close
+	place(close,0,Vector2(150,510),Vector2(200,46),18,panel)
+	close.text = "Close   ·   Esc"
+	close.pressed.connect(close_shop)
+
+func open_shop(machine: Machine):
+
+	selected_machine = machine
+	var height := 574 if machine is Optical else 408
+	idle_delivery.position.y = height-110
+	idle_delivery.set_pressed_no_signal(machine.deliver_when_idle)
+	shop_panel.custom_minimum_size.y = height
+	shop_panel.size.y = height
+	shop_panel.offset_top = -height/2.0
+	shop_panel.offset_bottom = height/2.0
+	shop_close.position.y = height-62
+	if machine is Optical:
+		refresh_receivers(machine)
+	refresh_shop()
+	shade_layer.show()
+	reticle.hide()
+	hint.hide()
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+func close_shop():
+	selected_machine = null
+	shade_layer.hide()
+	reticle.show()
+	hint.show()
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+func prices() -> Array:
+	var m := selected_machine
+	return [speed_prices[m.speed_level] if m.speed_level < (2 if m is Optical else 3) else -1,
+		-1 if m.rover else delivery_price, -1 if m.flyer else input_price]
+
+func refresh_receivers(machine: Optical):
+	reject_choice.clear()
+	reject_choice.add_item("Rejects → Big pile",0)
+	for i in machines.size():
+		var other = machines[i]
+		if other == machine: continue
+		var kind := "Optical" if other is Optical else "Arduino"
+		reject_choice.add_item("Rejects → %s #%d input" % [kind,i+1],i+1)
+		if other == machine.reject_receiver:
+			reject_choice.select(reject_choice.item_count-1)
+	var pile := machine.matching_pile
+	if pile:
+		reject_choice.add_item("Rejects → %s pile" % NAMES[pile-1],machines.size()+pile)
+		if machine.reject_pile == pile:
+			reject_choice.select(reject_choice.item_count-1)
+	elif machine.reject_pile:
+		reject_choice.select(-1)
+		reject_choice.text = "Rejects → Waiting for %s" % NAMES[machine.reject_pile-1]
+
+func change_receiver(index: int):
+	var id := reject_choice.get_item_id(index)
+	selected_machine.reject_receiver = machines[id-1] if id > 0 and id <= machines.size() else null
+	selected_machine.reject_pile = maxi(0,id-machines.size())
+
+func change_color(index: int):
+	var m := selected_machine
+	if m.contents[1]: return
+	m.target = index
+	m.refresh_jar(1)
+	refresh_shop()
+
+func change_pickup(value: float, i: int):
+	if i == 0:
+		selected_machine.output_percent = int(value)
+	else:
+		selected_machine.reject_percent = int(value)
+	update_pickup(i,int(value))
+
+func update_pickup(i: int, percent: int):
+	var count := roundi(selected_machine.capacity*percent/100.0)
+	pickup_labels[i].text = "%s pickup   ·   %d%%   (%d beans)" % ["Output" if i==0 else "Reject",percent,count]
+	pickup_sliders[i].set_value_no_signal(percent)
+
+func refresh_shop():
+	var m := selected_machine
+	var optical := m is Optical
+	var level := m.speed_level
+	var kind := "Optical" if optical else "Arduino"
+	var speed := "%s s per bean" % Machine.INTERVALS[level]
+	var next := "%s s per bean" % Machine.INTERVALS[mini(level+1,3)]
+	update_pickup(0,m.output_percent)
+	for control in [pickup_labels[1],pickup_sliders[1],reject_choice,color_choice]:
+		control.visible = optical
+	if optical:
+		speed = "%d beans/sec" % Optical.RATES[level]
+		next = "%d beans/sec" % Optical.RATES[mini(level+1,2)]
+		update_pickup(1,m.reject_percent)
+		color_choice.select(m.target)
+		color_choice.disabled = not m.contents[1].is_empty()
+		color_choice.text = color_choice.get_item_text(m.target)
+		if color_choice.disabled:
+			color_choice.text += "  ·  Empty output to change"
+	shop_title.text = "%s sorter #%d     ·     %d coins\n%s" % [kind,machines.find(m)+1,coins,speed]
+	var names := ["Speed → "+next,"Output delivery drone","Input drone"]
+	var costs := prices()
+	for i in 3:
+		var cost: int = costs[i]
+		shop_buttons[i].disabled = cost < 0 or coins < cost
+		var caption := "Max" if i == 0 else "Installed"
+		if cost >= 0: caption = "%d coins" % cost
+		shop_buttons[i].text = names[i]+"    /    "+caption
+
+func purchase(i: int):
+	if not selected_machine or finished: return
+	var cost: int = prices()[i]
+	if cost < 0 or coins < cost: return
+	coins -= cost
+	if i == 0:
+		selected_machine.speed_level += 1
+	else:
+		selected_machine.install(i == 2)
+	refresh()

@@ -1,0 +1,6 @@
+[gd_scene format=3 uid="uid://fetup102q6i5"]
+
+[ext_resource type="Script" uid="uid://beuy3rs2r24i3" path="res://table.gd" id="1"]
+
+[node name="Table" type="Node3D" unique_id=126874013]
+script = ExtResource("1")

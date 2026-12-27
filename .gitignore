@@ -1,0 +1,20 @@
+# Godot 4 generated cache and Android build files
+.godot/
+/android/
+
+# Local exports and signing credentials
+/build/
+/exports/
+export_credentials.cfg
+*.keystore
+*.jks
+.env
+.env.local
+
+# Editor and operating system files
+.idea/
+.vs/
+*.swp
+.DS_Store
+Thumbs.db
+Desktop.ini
