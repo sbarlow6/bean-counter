@@ -632,12 +632,11 @@ func advance_scoop(dt):
 		var b = gathered[i]
 		var start: Transform3D = pickups[b][1]
 		var t := smoothstep(0,0.23,scoop_time-pickups[b][0])
-		var dest := Vector3((i%10-4.5)*0.23,pan.BED,(floori(i/10.0)-1)*0.36)
+		var dest := pan.center_slot(i)
 		var angle := 0.0
 		if pan.cargo:
 			var settle := smoothstep(end,end+LIFT_TIME,scoop_time)
-			dest = dest.lerp(pan.paths[b][0],settle)
-			angle = pan.paths[b][1]*settle
+			angle = pan.paths[b].angle*settle
 		var pose := start.interpolate_with(Transform3D(Basis(Vector3.UP,angle),dest),t)
 		pose.origin.y += sin(t*PI)*0.22
 		carried[b].transform = pose
