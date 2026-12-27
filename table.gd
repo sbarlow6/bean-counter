@@ -775,28 +775,9 @@ func position_pan():
 	if not scooping: pan.follow_pitch(pitch,camera.fov)
 
 func advance_scoop(dt):
-	scoop_time += dt
-	position_pan()
-	var end := REACH_TIME+SWEEP_TIME
-	if scoop_time >= REACH_TIME and scoop_time <= end:
-		sweep_beans()
-	if scoop_time > end and gathered and pan.cargo.is_empty():
-		pan.fill(gathered.duplicate())
-		layout()
-	for i in gathered.size():
-		var b = gathered[i]
-		var start: Transform3D = pickups[b][1]
-		var t := smoothstep(0,0.23,scoop_time-pickups[b][0])
-		var dest := pan.center_slot(i)
-		var angle := 0.0
-		if pan.cargo:
-			var settle := smoothstep(end,end+LIFT_TIME,scoop_time)
-			angle = pan.paths[b].angle*settle
-		var pose := start.interpolate_with(Transform3D(Basis(Vector3.UP,angle),dest),t)
-		pose.origin.y += sin(t*PI)*0.22
-		carried[b].transform = pose
-	hint.text = "Scooping    ·    %d / %d" % [gathered.size(),pan.CAPACITY]
-	if scoop_time >= end+LIFT_TIME:
+	var done: bool = stroke.advance(dt)
+	hint.text = "Scooping    ·    %d / %d" % [stroke.caught.size(),pan.CAPACITY]
+	if done:
 		scooping = false
 		stroke = null
 		refresh()

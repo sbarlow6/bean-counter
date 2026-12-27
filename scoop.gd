@@ -207,12 +207,11 @@ func settle_load():
 		for i in caught.size():
 			var b = caught[i]
 			var f = settled[b]
-			var pos := Vector3((i%10-4.5)*0.23,pan.BED,(floori(i/10.0)-1)*0.36)
+			var pos: Vector3 = pan.center_slot(i)
 			var angle := 0.0
 			if pan.cargo:
 				var lift := smoothstep(REACH+duration+0.15,REACH+duration+LIFT,elapsed)
-				pos = pos.lerp(pan.paths[b][0],lift)
-				angle = pan.paths[b][1]*lift
+				angle = pan.paths[b].angle*lift
 			var dest := Transform3D(Basis(Vector3.UP,angle),pos)
 			game.carried[b].transform = f[0].interpolate_with(dest,smoothstep(0,0.16,elapsed-f[1]))
 
