@@ -13,14 +13,9 @@ extends Node3D
 var pan := preload("res://sheet_pan.gd").new()
 var pan_button := Button.new()
 var pan_owned := false
-const REACH_TIME := 0.32
-const SWEEP_TIME := 0.42
-const LIFT_TIME := 0.46
+const Scoop := preload("res://scoop.gd")
 var scooping := false
-var scoop_time := 0.0
-var contact := Transform3D.IDENTITY
-var gathered := []
-var pickups := {}
+var stroke
 @export_group("Arduino sorter")
 @export_range(0,10000,1) var sorter_price := 100
 @export var speed_prices := Vector3i(25, 50, 100)
@@ -57,7 +52,7 @@ var jump_velocity := 0.0
 var jumps_used := 0
 var camera := Camera3D.new()
 var batch := MultiMesh.new()
-var beans: Array[RigidBody3D] = []
+var beans: Array[Bean] = []
 var active := {}
 var held: Array = []
 var carried := {}
@@ -168,17 +163,101 @@ func _ready():
 func restart():
 	get_tree().reload_current_scene()
 
+class Bean:
+	extends RefCounted
+	var transform := Transform3D.IDENTITY
+	var position: Vector3:
+		get: return transform.origin
+		set(value): transform.origin = value
+	var index := -1
+	var site := -1
+	var draw := -1
+	var proxy: RigidBody3D
+
+@export_group("Pile")
+const shell_depth := 2
+@export_range(0.0,2.0) var restore_delay := 0.3
+@export_range(1,128) var repairs_per_tick := 24
+var capsule := CapsuleShape3D.new()
+var pool := []
+var visible_beans := []
+var occupancy := []
+var columns := {}
+var column_at := []
+var levels := PackedInt32Array()
+var holes := {}
+var excess := {}
+var falling := {}
+var unseen := 0.0
+var bounds := AABB()
+var outermost := -1
+var nearby_columns := {}
+
+# Dense instance indices are independent of permanent bean IDs.
+func display(b, pose: Transform3D):
+	b.transform = pose
+	if b.draw < 0:
+		b.draw = visible_beans.size()
+		visible_beans.append(b)
+		batch.visible_instance_count = visible_beans.size()
+		batch.set_instance_color(b.draw,Color(COLORS[b.get_meta("shade")]))
+	batch.set_instance_transform(b.draw,pose)
+
+func conceal(b):
+	if b.draw >= 0:
+		var last = visible_beans.pop_back()
+		if last != b:
+			visible_beans[b.draw] = last
+			last.draw = b.draw
+			batch.set_instance_color(last.draw,Color(COLORS[last.get_meta("shade")]))
+			batch.set_instance_transform(last.draw,last.transform)
+		b.draw = -1
+		batch.visible_instance_count = visible_beans.size()
+	recycle(b)
+
+func recycle(b):
+	if b.proxy:
+		b.proxy.freeze = true
+		b.proxy.collision_layer = 0
+		b.proxy.collision_mask = 0
+		b.proxy.remove_meta("bean")
+		pool.append(b.proxy)
+		b.proxy = null
+
+func expose(b, layer: int):
+	if not b.proxy:
+		if pool:
+			b.proxy = pool.pop_back()
+		else:
+			var rigid := RigidBody3D.new()
+			rigid.freeze = true
+			rigid.gravity_scale = 3
+			rigid.linear_damp = 2.8
+			rigid.angular_damp = 4
+			var hit := CollisionShape3D.new()
+			hit.shape = capsule
+			hit.rotation.z = PI/2
+			rigid.add_child(hit)
+			add_child(rigid)
+			b.proxy = rigid
+		b.proxy.continuous_cd = false
+		b.proxy.set_meta("bean",b)
+		b.proxy.collision_layer = layer
+		b.proxy.collision_mask = 0
+	b.proxy.transform = b.transform
+	display(b,b.transform)
+
 func make_pile():
 	var visual := MultiMeshInstance3D.new()
 	batch.transform_format = MultiMesh.TRANSFORM_3D
 	batch.use_colors = true
 	batch.mesh = bean_mesh()
 	batch.instance_count = COUNT
+	batch.visible_instance_count = 0
 	visual.multimesh = batch
 	add_child(visual)
-	var shape := CapsuleShape3D.new()
-	shape.radius = 0.248*SIZE
-	shape.height = 1.02*SIZE
+	capsule.radius = 0.248*SIZE
+	capsule.height = 1.02*SIZE
 	# Fill staggered layers from the core out, with irregular edges.
 	slots.clear()
 	var extent := ceilf(pow(COUNT*0.57,1.0/3.0))+1.0
@@ -200,32 +279,155 @@ func make_pile():
 	for i in range(COUNT-50):
 		shades[i] = i%5
 	shades.shuffle()
+	occupancy.resize(COUNT)
+	outermost = COUNT-1
 	for i in COUNT:
 		var p := slots[i]
-		var body := RigidBody3D.new()
-		body.freeze = true
-		body.gravity_scale = 3.0
-		body.linear_damp = 2.8
-		body.angular_damp = 4.0
-		body.collision_layer = 2
-		body.collision_mask = 11
-		var hit := CollisionShape3D.new()
-		hit.shape = shape
-		hit.rotation.z = PI/2
-		body.add_child(hit)
-		body.position = Vector3(p.x,0.25+p.y*0.498,p.z)*SIZE
-		body.rotation.y = randf_range(-0.44,0.44) + PI * (randi()%2)
-		body.rotation.x = randf_range(-0.22,0.22)
-		body.set_meta("id",i)
-		add_child(body)
-		beans.append(body)
-		source.append(body)
-		body.set_meta("basis",body.basis)
+		var row := roundi((p.z-fmod(p.y,2)*0.28)/0.65)
+		var key := Vector2i(roundi(p.x/1.05-0.5*(row&1)),row)
+		if not columns.has(key):
+			columns[key] = []
+		column_at.append(key)
+		levels.append(columns[key].size())
+		columns[key].append(i)
 		slots[i] = Vector3(p.x,0.25+p.y*0.498,p.z)*SIZE
-		batch.set_instance_transform(i,body.transform)
-		body.set_meta("shade",shades[i])
-		batch.set_instance_color(i,Color(COLORS[shades[i]]))
+		bounds = bounds.expand(slots[i])
+		var b := Bean.new()
+		b.set_meta("id",i)
+		b.set_meta("shade",shades[i])
+		var basis := Basis.from_euler(Vector3(randf_range(-0.22,0.22),randf_range(-0.44,0.44)+PI*(randi()%2),0))
+		b.set_meta("basis",basis)
+		b.transform = Transform3D(basis,slots[i])
+		b.site = i
+		b.index = i
+		beans.append(b)
+		source.append(b)
+		occupancy[i] = b
+	bounds = bounds.grow(SIZE)
+	for key in columns:
+		heights[key] = columns[key].size()
+		nearby_columns[key] = []
+		for offset in [Vector2i.LEFT,Vector2i.RIGHT,Vector2i.UP,Vector2i.DOWN,Vector2i(2*(key.y&1)-1,1),Vector2i(2*(key.y&1)-1,-1)]:
+			if columns.has(key+offset):
+				nearby_columns[key].append(key+offset)
+		for i in mini(shell_depth,heights[key]):
+			expose(occupancy[columns[key][-1-i]],2)
 
+var heights := {}
+
+# Only these two sets differ from the ideal prefix of the radial slot order.
+func classify(i: int):
+	holes.erase(i)
+	excess.erase(i)
+	if i < source.size():
+		if not occupancy[i]: holes[i] = true
+	elif occupancy[i]:
+		excess[i] = true
+
+func top(key):
+	return columns[key][heights[key]-1]
+
+func uncover(key):
+	var depth: int = heights[key]-shell_depth
+	if depth >= 0:
+		var b = occupancy[columns[key][depth]]
+		if not b.proxy: expose(b,2)
+
+func slide(b, i: int, animate: bool):
+	outermost = maxi(outermost,i)
+	occupancy[i] = b
+	b.site = i
+	classify(i)
+	if animate and b.draw >= 0:
+		falling[b] = [b.transform,0.0,randf_range(0.16,0.28)]
+	else:
+		falling.erase(b)
+		b.position = slots[i]
+		expose(b,2)
+
+func add_top(b, i: int, animate := false):
+	var key = column_at[i]
+	heights[key] += 1
+	slide(b,i,animate)
+	var depth: int = heights[key]-shell_depth-1
+	if depth >= 0:
+		var buried = occupancy[columns[key][depth]]
+		falling.erase(buried)
+		buried.position = slots[buried.site]
+		conceal(buried)
+
+func remove_top(key):
+	var i: int = top(key)
+	var b = occupancy[i]
+	occupancy[i] = null
+	heights[key] -= 1
+	classify(i)
+	uncover(key)
+	return b
+
+func excavate(b):
+	var key = column_at[b.site]
+	var col = columns[key]
+	var last = source.pop_back()
+	if last != b:
+		source[b.index] = last
+		last.index = b.index
+	b.index = -1
+	classify(source.size())
+	falling.erase(b)
+	for level in range(levels[b.site],heights[key]-1):
+		slide(occupancy[col[level+1]],col[level],true)
+	remove_top(key)
+	b.site = -1
+	# Let the steepest adjacent stack spill into the cut.
+	for step in 4:
+		var high = key
+		for neighbor in nearby_columns[key]:
+			if heights[neighbor] > heights[high]: high = neighbor
+		if heights[high]-heights[key] < 3: break
+		add_top(remove_top(high),columns[key][heights[key]],true)
+		key = high
+
+func outer_slot() -> int:
+	while outermost >= 0 and not occupancy[outermost]:
+		outermost -= 1
+	return outermost
+
+func update_mound(dt):
+	for b in falling.keys():
+		var f = falling[b]
+		f[1] += dt
+		var t := minf(1,f[1]/f[2])
+		var pose: Transform3D = f[0]
+		pose.origin = pose.origin.lerp(slots[b.site],t*t)
+		var arc := sin(PI*t)
+		pose.origin.y += arc*0.025
+		pose.basis = pose.basis.rotated(Vector3.RIGHT,arc*0.35)
+		if t >= 1:
+			pose = Transform3D(f[0].basis,slots[b.site])
+		display(b,pose)
+		b.proxy.transform = pose
+		if t >= 1: falling.erase(b)
+	if not holes or scooping or falling or fills:
+		unseen = 0
+		return
+	# Bound the actual remaining cone, including outliers left after a cut.
+	# Both its circular base and apex must be outside the same frustum plane.
+	var edge := slots[outer_slot()]
+	var radius := Vector2(edge.x,edge.z).length()+edge.y*0.86/0.498
+	var apex := Vector3.UP*radius*0.498/0.86
+	var hidden := false
+	for plane in camera.get_frustum():
+		var footprint := radius*Vector2(plane.normal.x,plane.normal.z).length()
+		if plane.distance_to(apex) > SIZE and plane.distance_to(Vector3.ZERO) > footprint+SIZE:
+			hidden = true
+			break
+	unseen = unseen+dt if hidden else 0.0
+	if not hidden or unseen < restore_delay: return
+	for j in mini(repairs_per_tick,holes.size()):
+		var key = column_at[holes.find_key(true)]
+		var donor = column_at[excess.find_key(true)]
+		add_top(remove_top(donor),columns[key][heights[key]])
 
 var slots: Array[Vector3] = []
 var source := []
@@ -263,19 +465,14 @@ func make_ring(index):
 	return ring
 
 func render_body(body):
-	batch.set_instance_transform(body.get_meta("id"),body.transform)
+	display(body,body.proxy.transform)
 
 func home(body) -> Vector3:
 	return centers[body.get_meta("shade")+1] + slots[body.get_meta("slot")]
 
 func settle(body):
 	active.erase(body)
-	body.freeze = true
-	body.linear_velocity = Vector3.ZERO
-	body.angular_velocity = Vector3.ZERO
-	# Only completed piles use assigned slots. Free beans keep their resting pose.
-	if body.get_meta("done",false):
-		body.transform = Transform3D(body.get_meta("basis"),home(body))
+	body.proxy.freeze = true
 	render_body(body)
 
 func layout():
@@ -288,8 +485,8 @@ func layout():
 		rings[k].scale = Vector3(radii[k],1,radii[k])
 
 func wake(body):
-	body.freeze = false
-	body.sleeping = false
+	body.proxy.freeze = false
+	body.proxy.sleeping = false
 	active[body] = 0.0
 
 # Use Jolt's spatial index instead of scanning every bean per grab.
@@ -302,27 +499,14 @@ func nearby(pos: Vector3, half_size: Vector3) -> Array:
 	query.collision_mask = 2|8
 	return get_world_3d().direct_space_state.intersect_shape(query,512)
 
-func take(body, disturb := true):
-	# A pickup removes exactly one body. Release its neighbors and the
-	# column above it, including any beans that were resting on that column.
+func take(body):
 	if loose.has(body):
 		loose[body].queue_free()
 		loose.erase(body)
 	else:
-		source.erase(body)
-	if disturb:
-		for hit in nearby(body.position+Vector3.UP*6*SIZE,Vector3(1.8,6.7,1.8)*SIZE):
-			var other = hit.collider
-			if other == body:
-				continue
-			var offset: Vector3 = (other.position - body.position)/SIZE
-			if offset.y >= -0.62 and offset.x*offset.x + offset.z*offset.z < 3.24:
-				wake(other)
+		excavate(body)
 	active.erase(body)
-	flights.erase(body)
-	body.collision_layer = 0
-	body.collision_mask = 0
-	body.freeze = true
+	conceal(body)
 
 func make_sign(i):
 	var board := Node3D.new()
@@ -378,13 +562,28 @@ func aimed():
 				nearest = offset.length()
 		if selected:
 			return selected
-	if hit.is_empty() or hit.collider.get_meta("done",false) or flights.has(hit.collider):
+	if hit.is_empty() and source and from.length() < radii[0]+REACH:
+		# A centre ray can pass between staggered capsules. Sample the
+		# first occupied patch, never a buried bean at table height.
+		for step in 35:
+			var point := from-camera.basis.z*(step+0.5)*SIZE
+			if not bounds.has_point(point): continue
+			var best := INF
+			var nearest_bean = null
+			for candidate in nearby(point,Vector3.ONE*0.095):
+				var bean = candidate.collider.get_meta("bean")
+				var d := point.distance_squared_to(bean.position)
+				if d < best:
+					best = d
+					nearest_bean = bean
+			if nearest_bean: return nearest_bean
+	if hit.is_empty() or hit.collider.collision_layer == 4:
 		return null
-	return hit.collider
+	return hit.collider.get_meta("bean")
 
 func pick():
 	var anchor = aimed()
-	if not anchor or not (source.has(anchor) or loose.has(anchor)):
+	if not anchor or not (anchor.index >= 0 or loose.has(anchor)):
 		return
 	var pos: Vector3 = anchor.position
 	var shade = anchor.get_meta("shade")
@@ -393,7 +592,7 @@ func pick():
 			anchor = null
 			var best := 12.25*SIZE*SIZE
 			for hit in nearby(pos,Vector3.ONE*3.5*SIZE):
-				var b = hit.collider
+				var b = hit.collider.get_meta("bean")
 				if held.has(b):
 					continue
 				if b.get_meta("shade") != shade or flights.has(b) or camera.position.distance_to(b.position)>REACH+0.5:
@@ -440,10 +639,9 @@ func drop():
 		var spread := camera.basis.x*(i-(group.size()-1)*0.5)*1.08*SIZE
 		var start := camera.position + Vector3.FORWARD.rotated(Vector3.UP,yaw)*0.9 + spread
 		b.transform = Transform3D(b.get_meta("basis"),start)
-		b.continuous_cd = true
-		b.collision_layer = 8
-		b.collision_mask = 15
-		b.gravity_scale = 3
+		expose(b,8)
+		b.proxy.continuous_cd = true
+		b.proxy.collision_mask = 15
 		var marker := Label3D.new()
 		marker.text = "▼"
 		marker.modulate = Color("ffdb77")
@@ -454,8 +652,8 @@ func drop():
 		add_child(marker)
 		loose[b] = marker
 		wake(b)
-		b.linear_velocity = (target + spread - start).slide(Vector3.UP)*3.05
-		b.angular_velocity = Vector3(1.2,0.5,2.0)
+		b.proxy.linear_velocity = (target + spread - start).slide(Vector3.UP)*3.05
+		b.proxy.angular_velocity = Vector3(1.2,0.5,2.0)
 		render_body(b)
 	refresh()
 
@@ -469,14 +667,9 @@ func deposit(group):
 		delivered.append(b)
 	layout()
 	for b in group:
-		b.gravity_scale = 3
-		b.collision_layer = 4
-		b.collision_mask = 15
-		var start := batch.get_instance_transform(b.get_meta("id"))
-		flights[b] = [start,0.0,0.24+randf()*0.13]
-		b.position = home(b)
+		flights[b] = [b.transform,0.0,0.24+randf()*0.13]
 		for other in loose:
-			if other.position.distance_squared_to(b.position) < 4.0:
+			if other.position.distance_squared_to(home(b)) < 4.0:
 				wake(other)
 	@warning_ignore("integer_division")
 	var earned := delivered.size()/5 - before/5
@@ -555,7 +748,7 @@ func use_pan():
 		return
 	var anchor = aimed()
 	var pos: Vector3
-	if anchor and source.has(anchor):
+	if anchor and anchor.index >= 0:
 		pos = anchor.position
 	elif pitch < 0 and landing().length() <= radii[0] and camera.position.length() <= REACH:
 		pos = landing()
@@ -564,7 +757,9 @@ func use_pan():
 	# Lock the stroke to the selected surface, even if the player turns.
 	if not anchor or loose.has(anchor):
 		var best := INF
-		for b in source:
+		for key in heights:
+			if not heights[key]: continue
+			var b = occupancy[top(key)]
 			var distance := pos.distance_squared_to(b.position)
 			if distance < best and camera.position.distance_to(b.position) <= REACH:
 				best = distance
@@ -572,52 +767,12 @@ func use_pan():
 		if best == INF:
 			return
 		pos = anchor.position
-	contact = Transform3D(Basis(Vector3.UP,yaw),pos)
+	stroke = Scoop.new(self,pos)
 	scooping = true
-	scoop_time = 0.0
 	refresh()
 
-func sweep_fraction() -> float:
-	return clampf((scoop_time-REACH_TIME)/SWEEP_TIME,0,1)
-
 func position_pan():
-	pan.follow_pitch(pitch,camera.fov)
-	if not scooping:
-		return
-	var t := sweep_fraction()
-	var lifted := smoothstep(REACH_TIME+SWEEP_TIME,REACH_TIME+SWEEP_TIME+LIFT_TIME,scoop_time)
-	var lip := contact * Vector3(0,-0.1-0.045*sin(PI*t),0.37-t*0.86)
-	lip.y = maxf(0.02,lip.y)
-	var tilt := contact.basis * Basis(Vector3.RIGHT,-0.28+0.23*t)
-	var stroke := Transform3D(tilt,lip-tilt*Vector3(0,0.06,-pan.LIP))
-	var weight := smoothstep(0,REACH_TIME,scoop_time)*(1-lifted)
-	pan.transform = pan.transform.interpolate_with(camera.global_transform.affine_inverse()*stroke,weight)
-	pan.position.y -= 0.28*sin(PI*weight)
-
-func sweep_beans():
-	# Query only the strip touched by the leading edge, in the pan's frame.
-	var quota := mini(pan.CAPACITY,ceili(pan.CAPACITY*(sweep_fraction()+0.08)))
-	if gathered.size() >= quota:
-		return
-	var shape := BoxShape3D.new()
-	shape.size = Vector3(pan.WIDTH-0.15,0.28,0.20)
-	var query := PhysicsShapeQueryParameters3D.new()
-	query.shape = shape
-	query.transform = pan.global_transform.translated_local(Vector3(0,0.14,-pan.LIP))
-	query.collision_mask = 2
-	var hits := get_world_3d().direct_space_state.intersect_shape(query,160)
-	for hit in hits:
-		var b = hit.collider
-		if pickups.has(b) or b.collision_layer != 2:
-			continue
-		# The rim hides the cut. Animate only beans that reach the tray.
-		var start: Transform3D = pan.global_transform.affine_inverse()*b.global_transform
-		take(b,false)
-		attach_visual(b,pan)
-		gathered.append(b)
-		pickups[b] = [scoop_time,start]
-		if gathered.size() >= quota:
-			break
+	if not scooping: pan.follow_pitch(pitch,camera.fov)
 
 func advance_scoop(dt):
 	scoop_time += dt
@@ -643,8 +798,7 @@ func advance_scoop(dt):
 	hint.text = "Scooping    ·    %d / %d" % [gathered.size(),pan.CAPACITY]
 	if scoop_time >= end+LIFT_TIME:
 		scooping = false
-		gathered.clear()
-		pickups.clear()
+		stroke = null
 		refresh()
 
 func update_pan(dt):
@@ -679,12 +833,12 @@ func attach_visual(b, parent: Node3D) -> MeshInstance3D:
 	var model = part(parent,batch.mesh,Vector3.ZERO,Color(COLORS[b.get_meta("shade")]))
 	model.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	carried[b] = model
-	batch.set_instance_transform(b.get_meta("id"),Transform3D(Basis.IDENTITY,Vector3.DOWN*100))
+	conceal(b)
 	return model
 
 func release_visual(b):
 	var model: MeshInstance3D = carried[b]
-	batch.set_instance_transform(b.get_meta("id"),global_transform.affine_inverse()*model.global_transform)
+	display(b,global_transform.affine_inverse()*model.global_transform)
 	model.hide()
 	model.queue_free()
 	carried.erase(b)
@@ -709,6 +863,8 @@ func advance_jump(dt: float):
 		jumps_used = 0
 
 func _physics_process(dt):
+	advance_fills()
+	update_mound(dt)
 	if not finished:
 		elapsed += dt
 		for machine in machines:
@@ -757,22 +913,32 @@ func _physics_process(dt):
 		var f = flights[b]
 		f[1] += dt
 		var t := minf(1.0,f[1]/f[2])
-		var goal := home(b)+Vector3.UP*1.2*SIZE
+		var goal := home(b)
 		var pose: Transform3D = f[0].interpolate_with(Transform3D(b.get_meta("basis"),goal),t)
 		pose.origin.y += sin(PI*t)*1.65
-		batch.set_instance_transform(b.get_meta("id"),pose)
+		display(b,pose)
 		if t >= 1:
 			flights.erase(b)
-			b.transform = pose
-			b.linear_velocity = Vector3.ZERO
-			wake(b)
+			var i: int = b.get_meta("slot")
+			var pile = piles[b.get_meta("shade")]
+			var col = columns[column_at[i]]
+			var level := levels[i]
+			if level+shell_depth < col.size() and col[level+shell_depth] < pile.size():
+				conceal(b)
+			elif level+1 < col.size() and col[level+1] < pile.size():
+				display(b,pose)
+			else:
+				expose(b,4)
+			if level > 0:
+				recycle(pile[col[level-1]])
+			if level >= shell_depth:
+				var buried = pile[col[level-shell_depth]]
+				if not flights.has(buried): conceal(buried)
 	for b in active.keys():
 		render_body(b)
-		if held.has(b):
-			continue
 		active[b] += dt
-		var resting: bool = active[b] > 1.25 and b.linear_velocity.length_squared() < 0.01 and b.angular_velocity.length_squared() < 0.12
-		if b.sleeping or resting or (b.get_meta("done",false) and active[b] > 1.15):
+		var resting: bool = active[b] > 1.25 and b.proxy.linear_velocity.length_squared() < 0.01 and b.proxy.angular_velocity.length_squared() < 0.12
+		if b.proxy.sleeping or resting:
 			settle(b)
 
 func buy_grab():
@@ -861,7 +1027,7 @@ func step_worker(w,dt):
 	for i in w.cargo.size():
 		var b = w.cargo[i]
 		var pos = w.cart.position+Vector3((i%4-1.5)*0.4,1+floorf(i/12.0)*0.26,(floori(i/4.0)%3-1)*0.36)
-		batch.set_instance_transform(b.get_meta("id"),Transform3D(Basis.IDENTITY,pos))
+		display(b,Transform3D(Basis.IDENTITY,pos))
 func style(color):
 	var panel := StyleBoxFlat.new()
 	panel.bg_color = Color(color)
@@ -1062,19 +1228,69 @@ func aiming_at_rack() -> bool:
 func can_fill() -> bool:
 	if source.is_empty() or pitch>=0: return false
 	var b = aimed()
-	return (b and source.has(b)) or (landing().length()<=radii[0] and camera.position.length()<=REACH)
+	return (b and b.index >= 0) or (landing().length()<=radii[0] and camera.position.length()<=REACH)
+
+var fills := {}
 
 func fill_jar(machine: Machine):
-	var jar: Array = machine.contents[0]
-	var count := mini(machine.capacity-jar.size(),source.size())
-	# Source order is randomized within the pile's layers; remove surface beans.
-	for i in count:
-		var b = source.back()
-		take(b,false)
-		batch.set_instance_transform(b.get_meta("id"),Transform3D(Basis.IDENTITY,Vector3.DOWN*100))
-		jar.append(b)
-	machine.refresh_jar(0)
-	layout()
+	if not source or fills.has(machine): return
+	var count := mini(machine.capacity-machine.contents[0].size(),source.size())
+	if count <= 0: return
+	var point := landing()
+	if carrying == machine and machine.taken == 0:
+		var anchor = aimed()
+		if anchor and anchor.index >= 0: point = anchor.position
+		fills[machine] = Scoop.new(self,point,machine)
+		return
+	else:
+		# Trim the excess left by previous cuts before opening another patch.
+		var site: int = excess.find_key(true) if excess else source.size()-1
+		point = slots[site]
+	fills[machine] = {"point":point,"remaining":count,"total":count,
+		"candidates":[]}
+
+func refill_patch(job):
+	# Work down through successive exposed layers of the same scoop.
+	var point: Vector3 = job.point
+	var candidates: Array = job.candidates
+	var radius := 1.5 if job.total > 100 else 0.85
+	for hit in nearby(point,Vector3.ONE*radius):
+		var b = hit.collider.get_meta("bean")
+		if b.index >= 0: candidates.append(b)
+	if not candidates:
+		var best := INF
+		for key in heights:
+			if not heights[key]: continue
+			var p: Vector3 = slots[top(key)]
+			var distance := point.distance_squared_to(p)
+			if distance < best:
+				job.point = p
+				best = distance
+		return
+	candidates.sort_custom(func(a,b): return point.distance_squared_to(a.position)>point.distance_squared_to(b.position))
+
+func advance_fills():
+	for machine in fills.keys():
+		var job = fills[machine]
+		if job is Scoop:
+			if job.advance(get_physics_process_delta_time()): fills.erase(machine)
+			continue
+		if source and not job.candidates: refill_patch(job)
+		for i in mini(job.remaining,clampi(ceili(job.total/30.0),4,34)):
+			if not job.candidates or not source: break
+			var b = job.candidates.pop_back()
+			# A watched drone can run indefinitely without a hidden repair.
+			# Limit accumulated cuts by skimming the outermost layer.
+			if holes.size() >= maxi(1,ceili(source.size()*0.025)):
+				b = occupancy[outer_slot()]
+			if b.index < 0 or b.draw < 0: continue
+			take(b)
+			machine.contents[0].append(b)
+			job.remaining -= 1
+		machine.refresh_jar(0)
+		layout()
+		if not source or not job.remaining:
+			fills.erase(machine)
 
 func over_source() -> bool:
 	return can_fill() or (pitch<0 and landing().length()<=radii[0] and camera.position.length()<=REACH)
@@ -1088,20 +1304,19 @@ func pour_rejects(receiver: Machine, sender: Machine):
 	sender.refresh_jar(2)
 
 func return_rejects(sender: Machine):
-	source.append_array(sender.contents[2])
+	for bean in sender.contents[2]:
+		bean.index = source.size()
+		source.append(bean)
+		classify(bean.index)
+		var key = column_at[holes.find_key(true)]
+		add_top(bean,columns[key][heights[key]])
 	sender.contents[2].clear()
 	sender.refresh_jar(2)
-	# Hand pickups can leave gaps. Repack before reusing pile slots.
-	for j in source.size():
-		var bean = source[j]
-		bean.collision_layer = 2
-		bean.collision_mask = 11
-		bean.transform = Transform3D(bean.get_meta("basis"),slots[j])
-		settle(bean)
 	layout()
 	refresh()
 
 func machine_action() -> bool:
+	if carrying and fills.has(carrying): return true
 	if preview_machine:
 		if preview_machine.valid:
 			preview_machine.place()
@@ -1160,7 +1375,8 @@ func machine_hint():
 		var k := carrying.taken
 		var n: int = carrying.contents[k].size()
 		var action := "Click the sorter to reattach"
-		if k==0 and n==0: action = "Click the mixed pile to fill"
+		if fills.has(carrying): action = "Scooping"
+		elif k==0 and n==0: action = "Click the mixed pile to fill"
 		if k>0 and n: action = "Click the matching pile to deliver"
 		if carrying is Optical and k==2 and n:
 			action = "Click mixed pile or any sorter input"
@@ -1187,7 +1403,7 @@ func empty_jar(machine: Machine, k: int):
 	var group := machine.contents[k].duplicate() as Array
 	for j in group.size():
 		var start: Transform3D = machine.jars[k].global_transform * machine.displays[k].get_instance_transform(j)
-		batch.set_instance_transform(group[j].get_meta("id"),start)
+		display(group[j],start)
 	machine.contents[k].clear()
 	machine.refresh_jar(k)
 	deposit(group)

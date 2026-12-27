@@ -1,0 +1,236 @@
+extends RefCounted
+
+# Positions and velocities are in the moving tool's frame. The mouth is
+# y = rim, with +Y pointing out of the container.
+class Grain:
+	var bean
+	var key: Vector2i
+	var p: Vector3
+	var v: Vector3
+	var spin: Vector3
+	var rotation: Basis
+	var age := 0.0
+	var entered := false
+	var missed := false
+
+var game
+var machine
+var tool: Node3D
+var rest: Transform3D
+var contact: Transform3D
+var elapsed := 0.0
+var duration: float
+var scale_factor: float
+var rim: float
+var radius: float
+var capacity: int
+var grains: Array[Grain] = []
+var caught := []
+var settled := {}
+var candidates := []
+var emitted := 0
+var limit: int
+var peak := 0
+var spilled := 0
+const REACH := 0.32
+const LIFT := 0.46
+
+func _init(table, point: Vector3, jar_machine = null):
+	game = table
+	machine = jar_machine
+	tool = machine.jars[0] if machine else game.pan
+	rest = tool.transform
+	contact = Transform3D(Basis(Vector3.UP,game.yaw),point)
+	scale_factor = machine.jar_scale if machine else 1.0
+	capacity = machine.capacity-machine.contents[0].size() if machine else game.pan.CAPACITY
+	duration = (0.88 if scale_factor>1 else 0.62) if machine else 0.48
+	rim = 0.71 if machine else 0.082
+	radius = (0.48 if scale_factor>1 else 0.36) if machine else game.pan.WIDTH/2
+	limit = ceili(capacity*1.20)+3
+
+func pose():
+	var t := clampf((elapsed-REACH)/duration,0,1)
+	var lift := smoothstep(REACH+duration+0.13,REACH+duration+LIFT,elapsed)
+	var weight := smoothstep(0,REACH,elapsed)*(1-lift)
+	var stroke: Transform3D
+	if machine:
+		var tilt := -1.24+0.44*t+0.85*smoothstep(0.72,1,t)
+		var basis := contact.basis*Basis(Vector3.RIGHT,tilt)
+		var lip := contact*Vector3(0,-0.16-0.18*sin(PI*t),0.48-t*1.08)
+		# Rotate around the leading edge so the opening follows the cut.
+		var center := lip-basis*Vector3(0,rim,-radius)*scale_factor
+		center.y = maxf(center.y,scale_factor*(0.68*absf(cos(tilt))+0.5*absf(sin(tilt))))
+		stroke = Transform3D(basis.scaled(Vector3.ONE*scale_factor),center)
+	else:
+		tool.follow_pitch(game.pitch,game.camera.fov)
+		rest = tool.transform
+		var lip := contact*Vector3(0,-0.13-0.055*sin(PI*t),0.39-t*0.94)
+		lip.y = maxf(0.07,lip.y)
+		var basis := contact.basis*Basis(Vector3.RIGHT,-0.22+0.34*t)
+		stroke = Transform3D(basis,lip-basis*Vector3(0,0.06,-game.pan.LIP))
+	tool.transform = rest.interpolate_with(game.camera.global_transform.affine_inverse()*stroke,weight)
+	tool.position.y -= 0.22*sin(PI*weight)
+
+func patch():
+	var point := tool.global_transform*Vector3(0,rim,-radius if machine else -game.pan.LIP)
+	# Widen the lip's reach for the last handful scattered on the table.
+	var reach := 1.25 if game.source.size()<=30 else 0.79
+	var size := Vector3.ONE*(reach*scale_factor) if machine else Vector3(1.4,0.38,1.4)
+	for hit in game.nearby(point,size):
+		var b = hit.collider.get_meta("bean")
+		if b.index < 0: continue
+		var offset: Vector3 = contact.basis.inverse()*(b.position-point)
+		if machine:
+			if offset.length() > reach*scale_factor: continue
+		elif absf(offset.x)>radius or absf(offset.z)>0.31:
+			continue
+		candidates.append(b)
+	if machine:
+		candidates.sort_custom(func(a,b): return a.position.distance_squared_to(point)>b.position.distance_squared_to(point))
+	else:
+		candidates.shuffle()
+
+func launch(b):
+	var g := Grain.new()
+	g.bean = b
+	g.key = game.column_at[b.site]
+	var local: Transform3D = tool.global_transform.affine_inverse()*b.transform
+	g.p = local.origin
+	g.rotation = local.basis.orthonormalized()
+	g.spin = Vector3(randf_range(-10,10),randf_range(-5,5),randf_range(-7,7))
+	game.take(b)
+	# Impulse from the lip. Aim for a patch of the opening, then let
+	# gravity carry the bean back through the rim plane.
+	var target := Vector3(g.p.x*0.93,rim,randf_range(-0.54,-0.15))
+	if machine:
+		var radial := Vector2(g.p.x,g.p.z).limit_length(radius*0.78)
+		target = Vector3(radial.x,rim,radial.y)
+	target.x += randf_range(-0.055,0.055)
+	var gravity := 65.0
+	var flight := sqrt(2*absf(rim-g.p.y)/gravity)+randf_range(0.045,0.065)
+	g.v = (target-g.p)/flight
+	g.v.y += gravity*flight*0.5
+	grains.append(g)
+	emitted += 1
+
+func spill(g: Grain):
+	# Rejoin an exposed stack near the original cut, even if a drone
+	# changed the stack during the flight.
+	var key = g.key
+	if game.heights[key] >= game.columns[key].size():
+		key = game.column_at[game.holes.find_key(true)]
+	var b = g.bean
+	b.index = game.source.size()
+	game.source.append(b)
+	game.classify(b.index)
+	game.add_top(b,game.columns[key][game.heights[key]],true)
+	if not b.proxy: game.expose(b,2)
+	spilled += 1
+
+func store_bean(g: Grain):
+	var b = g.bean
+	var local: Transform3D = tool.global_transform.affine_inverse()*b.transform
+	caught.append(b)
+	game.conceal(b)
+	if machine:
+		var index: int = machine.contents[0].size()
+		machine.contents[0].append(b)
+		settled[index] = [local,elapsed]
+	else:
+		game.attach_visual(b,tool).transform = local
+		settled[b] = [local,elapsed]
+
+func integrate(g: Grain, dt: float) -> bool:
+	var r := 0.048/scale_factor
+	var prev := g.p
+	g.age += dt
+	g.v.y -= 65.0*dt
+	g.p += g.v*dt+Vector3.UP*32.5*dt*dt
+	g.rotation = g.rotation.rotated(g.spin.normalized(),g.spin.length()*dt)
+	if not g.entered and not g.missed and g.v.y < 0 and g.p.y <= rim and prev.y >= rim:
+		# Test the swept crossing instead of the end of the physics tick.
+		var crossing := prev.lerp(g.p,(prev.y-rim)/(prev.y-g.p.y))
+		var inside: bool = Vector2(crossing.x,crossing.z).length() < radius-r if machine else absf(crossing.x)<radius-r and absf(crossing.z)<game.pan.LIP-r
+		if inside and caught.size()<capacity:
+			g.entered = true
+			g.v *= 0.48
+		else:
+			g.missed = true
+			g.v.y = absf(g.v.y)*0.35
+			g.v.z -= 1.4
+	if g.entered:
+		if machine:
+			var side := Vector3(g.p.x,0,g.p.z)
+			if side.length()>0.46-r:
+				g.p = side.limit_length(0.46-r)+Vector3.UP*g.p.y
+				g.v = g.v.bounce(side.normalized())*0.52
+		else:
+			if absf(g.p.x)>radius-r:
+				g.p.x = signf(g.p.x)*(radius-r)
+				g.v.x *= -0.35
+			if absf(g.p.z)>game.pan.LIP-r:
+				g.p.z = signf(g.p.z)*(game.pan.LIP-r)
+				g.v.z *= -0.35
+		var floor_y: float = -0.56+1.08*float(machine.contents[0].size())/machine.capacity if machine else 0.061
+		if g.p.y <= floor_y:
+			g.p.y = floor_y
+			g.v.y *= -0.17
+			g.v.x *= 0.55
+			g.v.z *= 0.55
+	var world := tool.global_transform*Transform3D(g.rotation,g.p)
+	world.basis = world.basis.orthonormalized()
+	game.display(g.bean,world)
+	if g.entered and caught.size()<capacity and (g.p.y <= rim-0.14 or (not machine and g.p.y <= 0.067)):
+		store_bean(g)
+		return true
+	if g.age > 0.26 or elapsed > REACH+duration+0.15:
+		spill(g)
+		return true
+	return false
+
+func settle_load():
+	if machine:
+		var batch: MultiMesh = machine.displays[0]
+		machine.refresh_jar(0)
+		for i in settled.keys():
+			var f = settled[i]
+			if f.size()==2: f.append(batch.get_instance_transform(i))
+			var t := smoothstep(0,0.19,elapsed-f[1])
+			var settled_pose: Transform3D = f[0].interpolate_with(f[2],t)
+			settled_pose.origin.y += absf(sin(t*TAU))*(1-t)*0.07/scale_factor
+			batch.set_instance_transform(i,settled_pose)
+			if t>=1: settled.erase(i)
+	elif caught:
+		var pan = game.pan
+		if not grains and elapsed>=REACH+duration and not pan.cargo:
+			pan.fill(caught.duplicate())
+		for i in caught.size():
+			var b = caught[i]
+			var f = settled[b]
+			var pos := Vector3((i%10-4.5)*0.23,pan.BED,(floori(i/10.0)-1)*0.36)
+			var angle := 0.0
+			if pan.cargo:
+				var lift := smoothstep(REACH+duration+0.15,REACH+duration+LIFT,elapsed)
+				pos = pos.lerp(pan.paths[b][0],lift)
+				angle = pan.paths[b][1]*lift
+			var dest := Transform3D(Basis(Vector3.UP,angle),pos)
+			game.carried[b].transform = f[0].interpolate_with(dest,smoothstep(0,0.16,elapsed-f[1]))
+
+func advance(dt: float) -> bool:
+	elapsed += dt
+	pose()
+	if elapsed >= REACH and elapsed <= REACH+duration and caught.size()<capacity:
+		var quota := ceili(limit*(elapsed-REACH)/duration)
+		if not machine: candidates.clear()
+		if not candidates: patch()
+		while candidates and grains.size()<250 and emitted<quota:
+			var b = candidates.pop_back()
+			if b.index>=0 and b.draw>=0: launch(b)
+	peak = maxi(peak,grains.size())
+	for i in range(grains.size()-1,-1,-1):
+		if integrate(grains[i],dt): grains.remove_at(i)
+	settle_load()
+	game.layout()
+	if elapsed<REACH+duration+LIFT: return false
+	tool.transform = rest
+	return true
