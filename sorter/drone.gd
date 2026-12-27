@@ -102,6 +102,7 @@ func step(dt: float):
 		drive(dt)
 
 func fly(dt: float):
+	if game.fills.has(machine): return
 	var goal: Vector3 = base if phase == RETURN else game.centers[0]+Vector3.UP*(2.0+game.radii[0]*0.54)
 	var waypoint := goal
 	if position.slide(Vector3.UP).distance_to(goal.slide(Vector3.UP)) > 0.001:
