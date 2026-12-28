@@ -323,6 +323,16 @@ func move_chute(angle: float, interval: float, new_bean: bool):
 		chute_delta = 0.0
 		servo.stop()
 
+func route(bean) -> int:
+	return bean.get_meta("shade")+1
+
+# -1 means no input, 0 means runnable, otherwise the blocking output slot.
+func waiting_for_output() -> int:
+	if away(0) or contents[0].is_empty(): return -1
+	if displays[0].visible_instance_count+hopper.exits.size()!=contents[0].size(): refresh_jar(0)
+	var k := route(hopper.next(contents[0]))
+	return k if away(k) or contents[k].size()>=capacity else 0
+
 func tick(dt):
 	if ghost: return
 	hopper.advance(self,dt)
@@ -339,7 +349,7 @@ func tick(dt):
 		return
 	if displays[0].visible_instance_count+hopper.exits.size()!=contents[0].size(): refresh_jar(0)
 	var b = hopper.next(contents[0])
-	var k: int = b.get_meta("shade")+1
+	var k := route(b)
 	if away(k) or contents[k].size()>=CAPACITY:
 		if servo: servo.stream_paused = true
 		status.text = "WAIT: "+game.NAMES[k-1]
