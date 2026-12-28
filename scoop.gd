@@ -17,6 +17,9 @@ var game
 var machine
 var tool: Node3D
 var rest: Transform3D
+var slope := PackedFloat32Array()
+var drag_distance := 0.0
+var raised: Transform3D
 var contact: Transform3D
 var elapsed := 0.0
 var duration: float
@@ -48,19 +51,54 @@ func _init(table, point: Vector3, jar_machine = null):
 	radius = (0.48 if scale_factor>1 else 0.36) if machine else game.pan.WIDTH/2
 	limit = ceili(capacity*1.20)+3
 
+func plan_drag(heading: Basis):
+	contact.basis = heading
+	# Sample the exposed surface along the path of the leading rim.
+	var reach := 0.82*scale_factor
+	drag_distance = reach+clampf(contact.origin.slide(Vector3.UP).length(),0.6,2.5+0.55*scale_factor)
+	duration = 0.65+drag_distance/4.2
+	slope.resize(13)
+	for key in game.heights:
+		if not game.heights[key]: continue
+		var point: Vector3 = game.slots[game.top(key)]
+		var local := heading.transposed()*(point-contact.origin)
+		if absf(local.x)>radius*scale_factor or local.z>0.2 or local.z < -drag_distance: continue
+		var index := clampi(roundi(-local.z*12/drag_distance),0,12)
+		slope[index] = maxf(slope[index],point.y)
+	# Bridge gaps in the cut without dropping the load back into a hollow.
+	for i in range(1,slope.size()):
+		slope[i] = maxf(slope[i-1],slope[i])
+	contact.origin += heading.z*reach
+
+func drag_height(t: float) -> float:
+	var sample := t*(slope.size()-1)
+	var i := mini(floori(sample),slope.size()-2)
+	return lerpf(slope[i],slope[i+1],sample-i)
+
+func bucket_pose(t: float) -> Transform3D:
+	if not slope.is_empty():
+		var travel := smoothstep(0,1,t)
+		var pitch := -1.48+0.25*travel+1.23*smoothstep(0.68,1,t)
+		var rotation := contact.basis*Basis(Vector3.RIGHT,pitch)
+		var position := contact.origin-contact.basis.z*drag_distance*travel
+		var clearance := scale_factor*(0.68*cos(pitch)+0.5*absf(sin(pitch)))
+		position.y = maxf(clearance,drag_height(travel)+scale_factor*(0.19+0.32*travel))
+		return Transform3D(rotation.scaled(Vector3.ONE*scale_factor),position)
+	var tilt := -1.24+0.44*t+0.85*smoothstep(0.72,1,t)
+	var basis := contact.basis*Basis(Vector3.RIGHT,tilt)
+	var lip := contact*Vector3(0,-0.16-0.18*sin(PI*t),0.48-t*1.08)
+	# Rotate around the leading edge so the opening follows the cut.
+	var center := lip-basis*Vector3(0,rim,-radius)*scale_factor
+	center.y = maxf(center.y,scale_factor*(0.68*absf(cos(tilt))+0.5*absf(sin(tilt))))
+	return Transform3D(basis.scaled(Vector3.ONE*scale_factor),center)
+
 func pose():
 	var t := clampf((elapsed-REACH)/duration,0,1)
 	var lift := smoothstep(REACH+duration+0.13,REACH+duration+LIFT,elapsed)
 	var weight := smoothstep(0,REACH,elapsed)*(1-lift)
 	var stroke: Transform3D
 	if machine:
-		var tilt := -1.24+0.44*t+0.85*smoothstep(0.72,1,t)
-		var basis := contact.basis*Basis(Vector3.RIGHT,tilt)
-		var lip := contact*Vector3(0,-0.16-0.18*sin(PI*t),0.48-t*1.08)
-		# Rotate around the leading edge so the opening follows the cut.
-		var center := lip-basis*Vector3(0,rim,-radius)*scale_factor
-		center.y = maxf(center.y,scale_factor*(0.68*absf(cos(tilt))+0.5*absf(sin(tilt))))
-		stroke = Transform3D(basis.scaled(Vector3.ONE*scale_factor),center)
+		stroke = bucket_pose(t)
 	else:
 		tool.follow_pitch(game.pitch,game.camera.fov)
 		rest = tool.transform
@@ -68,6 +106,12 @@ func pose():
 		lip.y = maxf(0.07,lip.y)
 		var basis := contact.basis*Basis(Vector3.RIGHT,-0.22+0.34*t)
 		stroke = Transform3D(basis,lip-basis*Vector3(0,0.06,-game.pan.LIP))
+	if not slope.is_empty():
+		tool.global_transform = rest.interpolate_with(stroke,smoothstep(0,REACH,elapsed)).interpolate_with(raised,lift)
+		# The widest diagonal sweeps downward as the bucket tips onto its side.
+		var up := tool.global_basis.y.normalized()
+		tool.position.y = maxf(tool.position.y,scale_factor*(0.68*up.y+0.5*up.slide(Vector3.UP).length()))
+		return
 	tool.transform = rest.interpolate_with(game.camera.global_transform.affine_inverse()*stroke,weight)
 	tool.position.y -= 0.22*sin(PI*weight)
 
@@ -194,9 +238,8 @@ func settle_load():
 		machine.refresh_jar(0)
 		for i in settled.keys():
 			var f = settled[i]
-			if f.size()==2: f.append(batch.get_instance_transform(i))
 			var t := smoothstep(0,0.19,elapsed-f[1])
-			var settled_pose: Transform3D = f[0].interpolate_with(f[2],t)
+			var settled_pose: Transform3D = f[0].interpolate_with(machine.input_poses[i],t)
 			settled_pose.origin.y += absf(sin(t*TAU))*(1-t)*0.07/scale_factor
 			batch.set_instance_transform(i,settled_pose)
 			if t>=1: settled.erase(i)
@@ -231,5 +274,5 @@ func advance(dt: float) -> bool:
 	settle_load()
 	game.layout()
 	if elapsed<REACH+duration+LIFT: return false
-	tool.transform = rest
+	if slope.is_empty(): tool.transform = rest
 	return true

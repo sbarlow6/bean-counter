@@ -1,6 +1,13 @@
 extends Node3D
 
 const CAPACITY := 100
+const JAR_FILLS = preload("jar_fills.res")
+var fill_variants := {}
+var input_rotation: Basis
+var input_rng := RandomNumberGenerator.new()
+var input_poses: Array[Transform3D] = []
+var hopper := preload("hopper.gd").new()
+var drop_times := {}
 const INTERVALS := [3.0, 2.0, 1.5, 1.0]
 var output_percent := 30
 var deliver_when_idle := true
@@ -115,6 +122,7 @@ func build(table):
 	for i in 6:
 		make_jar(i)
 	transit = mesh_part(self,game.batch.mesh,Vector3.ZERO,"ffffff")
+	transit.scale = Vector3.ONE*JAR_FILLS.BEAN_SCALE
 	transit.hide()
 	prepare_preview()
 
@@ -196,15 +204,85 @@ func refresh_jar(i):
 	var count: int = contents[i].size()
 	labels[i].text = "%s %d" % ["IN" if i==0 else game.NAMES[i-1],count]
 	var batch: MultiMesh = displays[i]
+	if i > 0:
+		if count == 0:
+			drop_times.erase(i)
+			fill_variants.erase(i)
+		elif count > batch.visible_instance_count:
+			if count == 1:
+				fill_variants[i] = JAR_FILLS.fills.pick_random()
+			batch.set_instance_color(count-1,Color(game.COLORS[i-1]))
+			drop_times[i] = 0.0
+			animate_drop(i,0.0)
+		batch.visible_instance_count = count
+		return
+	refresh_input(JAR_FILLS.fills)
+
+func refresh_input(recordings: Array):
+	var batch: MultiMesh = displays[0]
+	var previous := batch.visible_instance_count
+	var count: int = contents[0].size()
+	if count == 0:
+		hopper.reset()
+		fill_variants.erase(0)
+		input_poses.clear()
+	else:
+		var owned := previous+hopper.exits.size()
+		if count == owned: return
+		if count > owned and hopper.exits:
+			# A reject transfer appends behind the belt. Keep those already
+			# in transit at the delivery end of the array.
+			var arrivals: Array = contents[0].slice(owned)
+			contents[0].resize(owned)
+			for bean in arrivals:
+				contents[0].insert(previous,bean)
+				previous += 1
+			previous = batch.visible_instance_count
+		count -= hopper.exits.size()
+	if count > previous:
+		if previous == 0:
+			var variant := input_rng.randi_range(0,recordings.size()-1)
+			fill_variants[0] = recordings[variant]
+			hopper.paths = hopper.DATA.paths[capacity][variant]
+			input_rotation = Basis(Vector3.UP,input_rng.randf()*TAU)
+		# Later deposits can displace earlier beans. Rebuild the prefix
+		# only when topping up after the sorter has removed beans.
+		var start := 0 if previous < input_poses.size() else previous
+		input_poses.resize(count)
+		for index in range(start,count):
+			apply_input_deposit(index)
+		for j in range(previous,count):
+			batch.set_instance_color(j,Color(game.COLORS[contents[0][j].get_meta("shade")]))
 	batch.visible_instance_count = count
-	for j in count:
-		var ring: int = j%12
-		var a := TAU*(ring%9)/9.0 + floorf(j/12.0)
-		var r := 0.324 if ring<9 else 0.118
-		if ring>=9: a = TAU*(ring-9)/3.0
-		var pos := Vector3(sin(a)*r,-0.54+floorf(j/12.0)*0.116,cos(a)*r)
-		batch.set_instance_transform(j,Transform3D(Basis(Vector3.UP,a),pos))
-		batch.set_instance_color(j,Color(game.COLORS[contents[i][j].get_meta("shade")]))
+
+func apply_input_deposit(index: int):
+	var tracks: Dictionary = fill_variants[0][index]
+	for moved in tracks:
+		set_input_pose(moved,tracks[moved].back(),JAR_FILLS.BEAN_SCALE)
+
+func set_input_pose(index: int, pose: Transform3D, bean_scale: float):
+	# Rotate the packing as a whole to preserve contacts.
+	pose.origin = input_rotation*pose.origin
+	pose.basis = input_rotation*pose.basis.scaled(Vector3.ONE*bean_scale/jar_scale)
+	input_poses[index] = pose
+	displays[0].set_instance_transform(index,pose)
+
+func animate_drop(i: int, dt: float):
+	var time := minf(1.0,drop_times[i]+dt)
+	var frame := time*JAR_FILLS.FPS
+	var first := floori(frame)
+	var next := mini(first+1,JAR_FILLS.FPS)
+	var tracks: Dictionary = fill_variants[i][contents[i].size()-1]
+	var batch: MultiMesh = displays[i]
+	for index in tracks:
+		var poses: Array = tracks[index]
+		var pose: Transform3D = poses[first].interpolate_with(poses[next],frame-first)
+		pose.basis = pose.basis.scaled(Vector3.ONE*JAR_FILLS.BEAN_SCALE)
+		batch.set_instance_transform(index,pose)
+	if time >= 1.0:
+		drop_times.erase(i)
+	else:
+		drop_times[i] = time
 
 func detach(i):
 	if taken!=-1 or (i==0 and contents[0]): return
@@ -221,6 +299,9 @@ func dock():
 
 func tick(dt):
 	if ghost: return
+	hopper.advance(self,dt)
+	for i in drop_times.keys():
+		animate_drop(i,dt)
 	if flyer: flyer.step(dt)
 	if rover: rover.step(dt)
 	var interval: float = INTERVALS[speed_level]
@@ -228,11 +309,13 @@ func tick(dt):
 		elapsed = 0.0
 		status.text = "REFILL" if away(0) else "READY"
 		return
-	var b = contents[0].back()
+	if displays[0].visible_instance_count+hopper.exits.size()!=contents[0].size(): refresh_jar(0)
+	var b = hopper.next(contents[0])
 	var k: int = b.get_meta("shade")+1
 	if away(k) or contents[k].size()>=CAPACITY:
 		status.text = "WAIT: "+game.NAMES[k-1]
 		return
+	if not hopper.exits: hopper.release(self,1.0)
 	elapsed += dt
 	var t := minf(1,elapsed/interval)
 	var target: Vector3 = SOCKETS[k]+Vector3.UP*0.68
@@ -240,12 +323,18 @@ func tick(dt):
 	chute.rotation.y = lerp_angle(chute.rotation.y,angle,minf(1,dt*6))
 	wheel.rotation.y += dt*1.4
 	status.text = "SORTING  %d" % contents[0].size()
-	transit.visible = t>0.33
+	transit.visible = true
 	transit.material_override.albedo_color = Color(game.COLORS[k-1])
-	transit.position = Vector3(0,3.7,-0.18).lerp(target,smoothstep(0.33,1,t))
+	transit.transform = hopper.outlet(0,minf(1,t/0.17),sockets[0],jar_scale)
+	var chute_start := Vector3(0,3.7,-0.18)
+	transit.position = transit.position.lerp(chute_start,smoothstep(0.17,0.33,t))
+	transit.position = transit.position.lerp(target,clampf((t-0.33)/0.67,0.0,1.0))
+	transit.basis = transit.basis.orthonormalized().slerp(Basis.IDENTITY,smoothstep(0.33,1,t)).scaled(Vector3.ONE*JAR_FILLS.BEAN_SCALE)
 	if elapsed>=interval-0.000001:
 		elapsed = maxf(0.0,elapsed-interval)
-		contents[k].append(contents[0].pop_back())
+		if drop_times.has(k):
+			animate_drop(k,1.0)
+		contents[k].append(hopper.deliver(contents[0]))
 		refresh_jar(0)
 		refresh_jar(k)
 		transit.hide()
