@@ -35,6 +35,7 @@ const COLORS := ["ffe3af","eab05c","cf6436","a52420","521126"]
 const NAMES := ["Cream","Honey","Copper","Ruby","Burgundy"]
 const SIZE := 0.2
 const REACH := 7.0
+var sorted_mounds := []
 var piles := [[],[],[],[],[]]
 var signs := []
 var counters := []
@@ -61,7 +62,7 @@ var stats := Label.new()
 var elapsed := 0.0
 
 # Sweep an oval cross-section along a curved spine, narrowing at the hilum.
-func bean_point(i: int, j: int) -> Vector3:
+static func bean_point(i: int, j: int) -> Vector3:
 	var t := PI * (i / 14.0 - 0.5)
 	var u := sin(t)
 	var angle := TAU * j / 10.0
@@ -72,7 +73,7 @@ func bean_point(i: int, j: int) -> Vector3:
 	return Vector3(0.52 * u, 0.23 * fullness * sin(angle),
 		0.095 * u * u - 0.025 + fullness * (0.29 * side - inset))
 
-func bean_mesh() -> ArrayMesh:
+static func bean_mesh() -> ArrayMesh:
 	var surface := SurfaceTool.new()
 	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
 	for i in 15:
@@ -155,6 +156,8 @@ func _ready():
 		radii.append(0.0)
 		rings.append(make_ring(i+1))
 		make_sign(i)
+	for shade in 5:
+		sorted_mounds.append(preload("sorter/sorted_pile.gd").new(centers[shade+1],shade))
 	layout()
 	build_ui()
 	build_shop()
@@ -440,6 +443,7 @@ var coins := 0
 var capacity := 1
 var finished := false
 var flights := {}
+var pour_ui_delay := 0.0
 var recent_reward: Label
 var ui := CanvasLayer.new()
 var upgrade := Button.new()
@@ -468,7 +472,7 @@ func render_body(body):
 	display(body,body.proxy.transform)
 
 func home(body) -> Vector3:
-	return centers[body.get_meta("shade")+1] + slots[body.get_meta("slot")]
+	return sorted_mounds[body.get_meta("shade")].pose(body.get_meta("slot"),999).origin
 
 func settle(body):
 	active.erase(body)
@@ -477,9 +481,11 @@ func settle(body):
 
 func layout():
 	for k in 6:
-		var pile = source if k==0 else piles[k-1]
-		var p := slots[maxi(0,pile.size()-1)]/SIZE
-		radii[k] = maxf(0.75 if k==0 else 3.2,SIZE*(Vector2(p.x,p.z).length()+(p.y-0.25)*0.86/0.498+0.65))
+		if k==0:
+			var p := slots[maxi(0,source.size()-1)]/SIZE
+			radii[k] = maxf(0.75,SIZE*(Vector2(p.x,p.z).length()+(p.y-0.25)*0.86/0.498+0.65))
+		else:
+			radii[k] = sorted_mounds[k-1].radius
 		rings[k].mesh.inner_radius = 1.01 - 0.19/radii[k]
 		rings[k].position = centers[k]
 		rings[k].scale = Vector3(radii[k],1,radii[k])
@@ -657,25 +663,34 @@ func drop():
 		render_body(b)
 	refresh()
 
-func deposit(group):
+func deposit(group, pouring := false):
+	if group.is_empty(): return
+	var mound = sorted_mounds[group[0].get_meta("shade")]
 	var pile = piles[group[0].get_meta("shade")]
 	var before := delivered.size()
+	var old_radius: float = mound.radius
 	for b in group:
+		mound.reserve(pile.size())
 		b.set_meta("slot",pile.size())
 		b.set_meta("done",true)
 		pile.append(b)
 		delivered.append(b)
-	layout()
+	if not pouring or mound.radius!=old_radius: layout()
 	for b in group:
-		flights[b] = [b.transform,0.0,0.24+randf()*0.13]
+		var drop: float = b.position.y-mound.pose(b.get_meta("slot"),0).origin.y
+		var duration := sqrt(maxf(0.02,drop)/14.7) if pouring else randf_range(0.24,0.37)
+		flights[b] = {"start":b.transform,"age":0.0,"duration":duration,"arc":14.7*duration*duration if pouring else 6.6}
 		for other in loose:
 			if other.position.distance_squared_to(home(b)) < 4.0:
 				wake(other)
 	@warning_ignore("integer_division")
 	var earned := delivered.size()/5 - before/5
 	coins += earned
-	reward(group.size(),earned)
-	refresh()
+	if not pouring:
+		reward(group.size(),earned)
+		refresh()
+	elif pour_ui_delay<=0:
+		pour_ui_delay = 0.1
 	if delivered.size() == COUNT:
 		finish()
 
@@ -844,6 +859,9 @@ func advance_jump(dt: float):
 		jumps_used = 0
 
 func _physics_process(dt):
+	if pour_ui_delay>0:
+		pour_ui_delay -= dt
+		if pour_ui_delay<=0: refresh()
 	advance_fills()
 	update_mound(dt)
 	if not finished:
@@ -889,32 +907,9 @@ func _physics_process(dt):
 			loose[b].position = b.position + Vector3.UP*0.25
 		if loose:
 			hint.text += "    ·    %d loose" % loose.size()
-	# Ease the handoff into the next free slot, then let gravity settle it.
 	for b in flights.keys():
-		var f = flights[b]
-		f[1] += dt
-		var t := minf(1.0,f[1]/f[2])
-		var goal := home(b)
-		var pose: Transform3D = f[0].interpolate_with(Transform3D(b.get_meta("basis"),goal),t)
-		pose.origin.y += sin(PI*t)*1.65
-		display(b,pose)
-		if t >= 1:
+		if sorted_mounds[b.get_meta("shade")].advance(self,b,flights[b],dt):
 			flights.erase(b)
-			var i: int = b.get_meta("slot")
-			var pile = piles[b.get_meta("shade")]
-			var col = columns[column_at[i]]
-			var level := levels[i]
-			if level+shell_depth < col.size() and col[level+shell_depth] < pile.size():
-				conceal(b)
-			elif level+1 < col.size() and col[level+1] < pile.size():
-				display(b,pose)
-			else:
-				expose(b,4)
-			if level > 0:
-				recycle(pile[col[level-1]])
-			if level >= shell_depth:
-				var buried = pile[col[level-shell_depth]]
-				if not flights.has(buried): conceal(buried)
 	for b in active.keys():
 		render_body(b)
 		active[b] += dt
@@ -1190,7 +1185,7 @@ func jar_target() -> Array:
 	var result := []
 	for machine in machines:
 		for i in machine.sockets.size():
-			if machine.away(i) or (carrying and i!=0): continue
+			if (i==0 and machine.incoming) or machine.away(i) or (carrying and i!=0): continue
 			var pos: Vector3 = camera.to_local(machine.to_global(machine.sockets[i]))
 			var d := -pos.z
 			if d<=0 or d>10: continue

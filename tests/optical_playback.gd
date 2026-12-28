@@ -1,0 +1,107 @@
+extends SceneTree
+
+const Table = preload("res://table.gd")
+const Optical = preload("res://sorter/optical.gd")
+const Data = Optical.BUCKETS
+
+func _initialize():
+	run.call_deferred()
+
+func check_geometry(mesh: ArrayMesh):
+	var vertices: PackedVector3Array = mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
+	var excess := -1.0
+	var bottom := 1.0
+	var peak := -1.0
+	for fill in Data.fills:
+		assert(fill.size() == Data.CAPACITY)
+		for track in fill:
+			assert(track.size() == 46)
+			assert(is_equal_approx(track[0].origin.y,Data.ENTRY))
+			peak = maxf(peak,track.back().origin.y)
+			for pose: Transform3D in track:
+				if pose.origin.y > -0.53 and Vector2(pose.origin.x,pose.origin.z).length() < 0.40:
+					continue
+				for v in vertices:
+					var p := pose*(v*Data.BEAN_SCALE/Data.BUCKET_SCALE)
+					excess = maxf(excess,Vector2(p.x,p.z).length()-0.48)
+					bottom = minf(bottom,p.y)
+	print("Wall excess ",excess," bottom ",bottom," peak ",peak)
+	assert(excess <= 0 and bottom >= -0.6075 and peak < 0.62)
+
+func check_flight(m: Optical):
+	for level in Optical.RATES.size():
+		var handoff: int = Optical.RUNS.BELT_FRAMES[level]+24
+		assert(Optical.RUNS.frame_at(level,0)==handoff)
+		for k in [1,2]:
+			for i in [0,499,999]:
+				var first := m.run_pose(k,i,level,0)
+				var start: Vector3 = m.sockets[k]+first.origin*m.jar_scale
+				assert(is_equal_approx(start.y,(Optical.START.y+Optical.END.y)*0.5))
+				var before := m.run_pose(k,i,level,handoff-1)
+				var at := m.run_pose(k,i,level,handoff)
+				var after := m.run_pose(k,i,level,handoff+1)
+				assert(before.origin.distance_to(at.origin)<0.05)
+				assert(at.origin.distance_to(after.origin)<0.05)
+				assert(is_equal_approx(at.basis.determinant(),1.0))
+
+func run():
+	var game := Table.new()
+	game.minimum_beans = 1000
+	game.maximum_beans = 1000
+	root.add_child(game)
+	var m := Optical.new()
+	game.add_child(m)
+	m.build(game)
+	m.place()
+	check_flight(m)
+	var receiver := Table.Machine.new()
+	game.add_child(receiver)
+	receiver.build(game)
+	receiver.place()
+	var match_bean = game.beans[0]
+	m.target = match_bean.get_meta("shade")
+	for level in Optical.RATES.size():
+		m.speed_level = level
+		m.contents[0].assign(game.beans)
+		m.refresh_jar(0)
+		for step in 60:
+			m.tick(1.0/60)
+		assert(m.contents[1].size()+m.contents[2].size()==Optical.RATES[level])
+		for k in [1,2]:
+			assert(m.displays[k].visible_instance_count==m.contents[k].size())
+			for bean in m.contents[k]:
+				assert(m.route(bean)==k)
+		assert(m.falling[2].size()>1)
+		m.detach(2)
+		var before: int = m.contents[2].size()
+		for j in 98:
+			receiver.contents[0].append(match_bean)
+		game.pour_rejects(receiver,m)
+		assert(m.contents[2].size()==before-2)
+		assert(m.falling[2].size()==before-2)
+		receiver.contents[0].clear()
+		receiver.refresh_jar(0)
+		m.contents[0].clear()
+		m.refresh_jar(0)
+		m.tick(2.0)
+		assert(m.falling[1].is_empty() and m.falling[2].is_empty())
+		m.dock()
+		for k in [1,2]:
+			m.contents[k].clear()
+			m.refresh_jar(k)
+	for j in 1000:
+		m.contents[0].append(match_bean)
+	m.refresh_jar(0)
+	for step in 2000:
+		m.tick(1.0/60)
+	assert(m.contents[1].size()==1000 and m.falling[1].size()>=44)
+	m.contents[0].append(match_bean)
+	m.tick(2.0)
+	assert(m.contents[0].size()==1 and m.falling[1].is_empty())
+	m.contents[1].clear()
+	m.refresh_jar(1)
+	m.tick(0.01)
+	assert(m.contents[1].size()==1 and m.falling[1].has(0))
+	print("Optical playback passed")
+	check_geometry(game.batch.mesh)
+	quit()

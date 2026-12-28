@@ -31,7 +31,7 @@ func run():
 		m.refresh_jar(0)
 		for g in groups: s.deposit(g)
 		if j%10==9: print("remaining ",s.source.size()," nodes ",get_node_count()," shown ",s.visible_beans.size())
-	for i in 60: await physics_frame
+	for i in 180: await physics_frame
 	assert(s.finished)
 	var seen = {}
 	for b in s.beans:
@@ -47,9 +47,12 @@ func run():
 			var i = b.get_meta("slot")
 			var pile = s.piles[b.get_meta("shade")]
 			assert(pile[i]==b)
-			var col = s.columns[s.column_at[i]]
-			assert((b.draw>=0)==(s.levels[i]+s.shell_depth>=col.size() or col[s.levels[i]+s.shell_depth]>=pile.size()))
+			var mound = s.sorted_mounds[b.get_meta("shade")]
+			assert(b.position.is_equal_approx(s.home(b)))
+			var column = mound.surface[mound.cell(b.position)]
+			assert((b.draw>=0)==column.has(b))
+			assert((b.proxy!=null)==(column.front()==b))
+	assert(s.flights.is_empty())
 	print("seen ", seen.size())
 	print("PASS")
 	quit()
-
