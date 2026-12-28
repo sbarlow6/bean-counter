@@ -14,7 +14,7 @@ var reject_pile := 0
 var matching_pile := 0
 
 func single_color_pile() -> int:
-	var rejects: Array = contents[2]
+	var rejects: Array = contents[reject_slot]
 	if rejects.is_empty(): return 0
 	var shade: int = rejects[0].get_meta("shade")
 	for bean in rejects:
@@ -25,17 +25,17 @@ const START := RUNS.START
 const END := RUNS.END
 const BELT_SLOTS := 16
 const BELT_START := 0.20
+var reject_slot := 2
 var target := 0
+var rates := RATES
+var belt_slots := BELT_SLOTS
 var stream := []
 var lamp: MeshInstance3D
 
 func _init():
 	capacity = BUCKETS.CAPACITY
-	jar_scale = BUCKETS.BUCKET_SCALE
-	sockets = [Vector3(0,7.68,-1.25),Vector3(-1.23,1.66,1.18),Vector3(1.23,1.66,1.18)]
+	input_capacity = capacity
 	contents = [[],[],[]]
-	panel_bounds = AABB(Vector3(0.8,4.14,0.6),Vector3(1.8,1.22,0.4))
-	chute.free()
 
 func jar_name(i: int) -> String:
 	return ["Input",game.NAMES[target],"Rejects"][i]
@@ -44,38 +44,9 @@ func destination(i: int) -> int:
 	return target+1 if i==1 else 0
 
 func build(table):
-	game = table
-	block(self,Vector3(0,0.09,0),Vector3(5.2,0.18,4.7),"163642")
-	block(self,Vector3(0,2.92,-1.47),Vector3(4.85,5.55,1.32),"dae6e4")
-	for side in [-1,1]:
-		var x = side*2.38
-		block(self,Vector3(x,2.94,-0.48),Vector3(0.28,5.64,2.55),"197c90")
-		block(self,Vector3(x,5.82,-0.48),Vector3(0.33,0.14,2.65),"ffc059")
-		for j in 6:
-			block(self,Vector3(side*1.76,5.42-j*0.14,-0.79),Vector3(0.71,0.065,0.08),"234552")
-	tube(self,Vector3(0,6.01,-1.25),0.45,0.44,"7799a2",1.12)
-	var belt := Node3D.new()
-	add_child(belt)
-	belt.position = (START+END)/2
-	belt.rotation.x = atan2(START.y-END.y,END.z-START.z)
-	block(belt,Vector3(0,-0.16,0),Vector3(1.25,0.16,START.distance_to(END)),"182e39")
-	for side in [-1,1]:
-		block(belt,Vector3(side*0.66,0,0),Vector3(0.11,0.27,3.02),"aec5cd")
-		block(belt,Vector3(side*0.66,0.2,0.74),Vector3(0.14,0.44,0.24),"17586a")
-	block(belt,Vector3(0,0.43,0.74),Vector3(1.49,0.15,0.24),"213f49")
-	var scan = block(belt,Vector3(0,0.36,0.88),Vector3(1.23,0.066,0.05),"68fff2")
-	scan.material_override.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	block(self,panel_bounds.get_center(),panel_bounds.size,"11303b")
-	lamp = block(self,Vector3(1.7,5.17,1.02),Vector3(1.47,0.12,0.06),"ffffff")
-	add_child(status)
-	status.position = Vector3(1.7,4.66,1.04)
-	status.pixel_size = 0.0056
-	status.font_size = 38
-	for i in 3:
-		make_jar(i)
-		for side in [-1,1]:
-			block(jars[i],Vector3(side*0.49,0.43,0),Vector3(0.08,0.096,0.29),"254351")
-	for j in BELT_SLOTS:
+	bind_structure(table)
+	lamp = get_node_or_null("Lamp")
+	for j in belt_slots:
 		var bean = mesh_part(self,game.batch.mesh,Vector3.ZERO,"ffffff")
 		bean.scale = Vector3.ONE*BUCKETS.BEAN_SCALE
 		bean.hide()
@@ -83,16 +54,16 @@ func build(table):
 	prepare_preview()
 
 func refresh_jar(i):
-	if i == 2:
+	if i == reject_slot:
 		var previous := matching_pile
 		matching_pile = single_color_pile()
 		# Remember a color across empty trips, but reset on incompatible loads.
-		if contents[2] and matching_pile != reject_pile:
+		if contents[reject_slot] and matching_pile != reject_pile:
 			reject_pile = 0
 		if previous != matching_pile and game.selected_machine == self:
 			game.refresh_receivers(self)
-	if i==1:
-		stripes[i].material_override.albedo_color = Color(game.COLORS[target])
+	if i>0 and i!=reject_slot:
+		stripes[i].material_override.albedo_color = Color(game.COLORS[destination(i)-1])
 	var beans: Array = contents[i]
 	var batch: MultiMesh = displays[i]
 	labels[i].text = "%s %d" % [jar_name(i),beans.size()]
@@ -112,6 +83,11 @@ func refresh_jar(i):
 		batch.visible_instance_count = beans.size()
 		return
 	refresh_input(BUCKETS.fills)
+
+func deposit_start(previous: int) -> int:
+	# Bucket slots are independent. Only populate the new arrivals, even
+	# when the belt removed beans between successive batches of a pour.
+	return previous
 
 func apply_input_deposit(index: int):
 	set_input_pose(index,fill_variants[0][index].back(),BUCKETS.BEAN_SCALE)
@@ -164,12 +140,12 @@ func play_handoff():
 func tick(dt):
 	if ghost: return
 	hopper.advance(self,dt)
-	for k in [1,2]:
+	for k in range(1,contents.size()):
 		for index in falling[k].keys():
 			animate_bucket_bean(k,index,falling[k][index]+dt)
 	if flyer: flyer.step(dt)
 	if rover: rover.step(dt)
-	var interval := 1.0 / float(RATES[speed_level])
+	var interval := 1.0 / float(rates[speed_level])
 	var feed: Array = contents[0]
 	if displays[0].visible_instance_count+hopper.exits.size()!=feed.size(): refresh_jar(0)
 	if away(0) or feed.is_empty():
@@ -184,13 +160,13 @@ func tick(dt):
 			# Ramp up belt occupancy without delaying the first delivery.
 			while hopper.exits.size()<mini(hopper.pipeline,feed.size()):
 				hopper.release(self,hopper.exits.size()+1)
-			if elapsed>=interval*0.5 and hopper.pipeline<BELT_SLOTS and hopper.exits.size()==hopper.pipeline and hopper.exits.size()<feed.size():
+			if elapsed>=interval*0.5 and hopper.pipeline<belt_slots and hopper.exits.size()==hopper.pipeline and hopper.exits.size()<feed.size():
 				hopper.release(self,hopper.pipeline+0.5)
 			if elapsed+0.000001<interval: break
 			elapsed = maxf(0,elapsed-interval)
 			contents[k].append(hopper.deliver(feed))
 			play_handoff()
-			if feed: hopper.pipeline = mini(BELT_SLOTS,hopper.pipeline+1)
+			if feed: hopper.pipeline = mini(belt_slots,hopper.pipeline+1)
 			refresh_jar(k)
 			if elapsed > 0.0:
 				animate_bucket_bean(k,contents[k].size()-1,elapsed)
@@ -199,11 +175,14 @@ func tick(dt):
 	if feed and not away(0):
 		var next := route(hopper.next(feed))
 		state = "WAIT "+jar_name(next) if blocked(next) else "%d IN" % feed.size()
+	update_stream(state,interval,feed)
+
+func update_stream(state: String, interval: float, feed: Array):
 	status.text = game.NAMES[target].to_upper()+"\n"+state
 	lamp.material_override.albedo_color = Color(game.COLORS[target])
 	# Every belt model corresponds to one bean already out of the stack.
-	var upcoming := [0,contents[1].size(),contents[2].size()]
-	for j in BELT_SLOTS:
+	var upcoming := [0,contents[1].size(),contents[reject_slot].size()]
+	for j in belt_slots:
 		var model: MeshInstance3D = stream[j]
 		model.visible = not away(0) and j<hopper.exits.size()
 		if not model.visible: continue

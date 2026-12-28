@@ -4,8 +4,8 @@ func _initialize():
 	call_deferred("run")
 
 func run():
-	for scenario in [[false,50000],[true,50000],[false,1]]:
-		var large = scenario[0]
+	for scenario in [[1,50000],[2,50000],[3,50000],[1,1]]:
+		var tier = scenario[0]
 		var count = scenario[1]
 		var game = load("res://table.tscn").instantiate()
 		seed(42)
@@ -15,7 +15,7 @@ func run():
 		await physics_frame
 		await physics_frame
 		game.coins = 1000
-		game.buy_sorter(large)
+		game.buy_sorter(tier==2,tier==3)
 		var m = game.preview_machine
 		game.preview_machine = null
 		m.position = Vector3(6,0,10)
@@ -48,9 +48,10 @@ func run():
 			if not m.away(0): break
 			await physics_frame
 		assert(pulled and stages.size()==9 and not m.away(0))
-		print("Returned ",m.contents[0].size()," of ",mini(count,m.capacity))
-		assert(m.contents[0].size()>0 and m.contents[0].size()<=m.capacity)
+		print("Returned ",m.contents[0].size()," of ",mini(count,m.input_capacity))
+		assert(m.contents[0].size()>0 and m.contents[0].size()<=m.input_capacity)
 		assert(m.contents[0].size()+game.source.size()==count)
+		assert(is_equal_approx(jar.scale.x,m.input_scale))
 		assert(jar.position==m.sockets[0] and not jar.top_level)
 		game.queue_free()
 		await process_frame

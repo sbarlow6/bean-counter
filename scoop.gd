@@ -44,8 +44,8 @@ func _init(table, point: Vector3, jar_machine = null):
 	tool = machine.jars[0] if machine else game.pan
 	rest = tool.transform
 	contact = Transform3D(Basis(Vector3.UP,game.yaw),point)
-	scale_factor = machine.jar_scale if machine else 1.0
-	capacity = machine.capacity-machine.contents[0].size() if machine else game.pan.CAPACITY
+	scale_factor = machine.input_scale if machine else 1.0
+	capacity = machine.input_capacity-machine.contents[0].size() if machine else game.pan.CAPACITY
 	duration = (0.88 if scale_factor>1 else 0.62) if machine else 0.48
 	rim = 0.71 if machine else 0.082
 	radius = (0.48 if scale_factor>1 else 0.36) if machine else game.pan.WIDTH/2
@@ -215,7 +215,7 @@ func integrate(g: Grain, dt: float) -> bool:
 			if absf(g.p.z)>game.pan.LIP-r:
 				g.p.z = signf(g.p.z)*(game.pan.LIP-r)
 				g.v.z *= -0.35
-		var floor_y: float = -0.56+1.08*float(machine.contents[0].size())/machine.capacity if machine else 0.061
+		var floor_y: float = -0.56+1.08*float(machine.contents[0].size())/machine.input_capacity if machine else 0.061
 		if g.p.y <= floor_y:
 			g.p.y = floor_y
 			g.v.y *= -0.17

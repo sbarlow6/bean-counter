@@ -189,7 +189,7 @@ func run():
 	assert(not receiver.jars[4].top_level)
 	assert(game.piles[3].size()==25 and game.coins==balance+5)
 	receiver.dock()
-	var optical = preload("res://sorter/optical.gd").new()
+	var optical = preload("res://sorter/optical.tscn").instantiate()
 	game.add_child(optical)
 	optical.build(game)
 	optical.place()

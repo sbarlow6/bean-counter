@@ -39,13 +39,13 @@ func release(machine, span: float):
 		feed[dst] = feed[src]
 		batch.set_instance_color(dst,Color(machine.game.COLORS[feed[dst].get_meta("shade")]))
 		batch.set_instance_transform(dst,start)
-		var fast: bool = machine.jar_scale>1
+		var fast: bool = machine.input_scale>1
 		var delay := float(j)/path.size()*(0.07 if fast else 0.22)
 		moving[dst] = { "start":start, "current":start, "age":-delay, "duration":0.13 if fast else 0.28 }
 	feed[count-1] = departing
 	batch.visible_instance_count = count-1
-	origin.origin = machine.sockets[0]+origin.origin*machine.jar_scale
-	origin.basis = origin.basis.scaled(Vector3.ONE*machine.jar_scale)
+	origin.origin = machine.sockets[0]+origin.origin*machine.input_scale
+	origin.basis = origin.basis.scaled(Vector3.ONE*machine.input_scale)
 	exits.append(origin)
 	spans.append(span)
 
@@ -57,7 +57,7 @@ func advance(machine,dt: float):
 		var t := minf(1,fall.age/fall.duration)
 		var pose: Transform3D = fall.start.interpolate_with(machine.input_poses[i],smoothstep(0,0.85,t))
 		var shake := sin(t*TAU*1.5)*(1-t)
-		pose.origin.y += absf(shake)*0.021/machine.jar_scale
+		pose.origin.y += absf(shake)*0.021/machine.input_scale
 		pose.basis = pose.basis.rotated(Vector3.FORWARD,shake*0.19)
 		fall.current = pose
 		machine.displays[0].set_instance_transform(i,pose)

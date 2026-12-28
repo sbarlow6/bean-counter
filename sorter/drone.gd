@@ -25,7 +25,7 @@ func setup(owner_machine, flying: bool):
 	mesh.size = Vector3(1.3,0.42,1.3) if air else Vector3(1.2,0.65,1.2)
 	var body = game.part(self,mesh,Vector3.ZERO if air else Vector3.UP*0.33,Color("63dce1" if air else "ffae43"))
 	if air:
-		base = machine.to_global(machine.sockets[0])+Vector3.UP*(0.71*machine.jar_scale+0.85)
+		base = machine.to_global(machine.sockets[0])+Vector3.UP*(0.71*machine.input_scale+0.85)
 		flight = preload("flight.gd").new(self,body)
 	else:
 		delivery = preload("delivery.gd").new(self)
@@ -37,11 +37,11 @@ func setup(owner_machine, flying: bool):
 
 func choose_dock() -> Vector3:
 	# Leave the space in front of the status board clear when possible.
-	var best := machine.to_global(Vector3(0,0,3.6)) as Vector3
+	var best := machine.to_global(Vector3(0,0,3.6+machine.spine_end)) as Vector3
 	var clearance := -INF
 	var obstacles := traffic()
 	for angle in [0.85,-0.85,0.0,1.5,-1.5]:
-		var point: Vector3 = machine.to_global(Vector3.BACK.rotated(Vector3.UP,angle)*3.6)
+		var point: Vector3 = machine.to_global(Vector3.BACK.rotated(Vector3.UP,angle)*3.6+Vector3.BACK*machine.spine_end)
 		var space := 29.0-maxf(absf(point.x),absf(point.z))
 		for i in 6:
 			space = minf(space,point.distance_to(game.centers[i])-game.radii[i]-1.0)
@@ -73,7 +73,7 @@ func select_output(dt: float) -> int:
 			if count*100<machine.capacity*percent: continue
 		if rejects and machine.reject_receiver:
 			var target = machine.reject_receiver
-			if target.incoming or target.away(0) or target.contents[0].size()>=target.capacity: continue
+			if target.incoming or target.away(0) or target.contents[0].size()>=target.input_capacity: continue
 		var rank := 3 if i==blocked else (2 if count==machine.capacity else 1)
 		if rank>priority:
 			best = i
@@ -130,7 +130,7 @@ func step(dt: float):
 
 func dock_jar(jar: Node3D):
 	jar.reparent(machine,false)
-	jar.transform = Transform3D(Basis.IDENTITY.scaled(Vector3.ONE*machine.jar_scale),machine.sockets[slot])
+	jar.transform = Transform3D(Basis.IDENTITY.scaled(Vector3.ONE*(machine.input_scale if air else machine.jar_scale)),machine.sockets[slot])
 	slot = -1
 	phase = IDLE
 
@@ -162,8 +162,8 @@ func block_disk(center: Vector2, radius: float):
 func route(goal: Vector2, obstacles: Array):
 	grid.fill_solid_region(grid.region,false)
 	for m in game.machines:
-		block_disk(flat(m.position),3.35)
-		block_disk(flat(m.to_global(Vector3(0,0,-2))),3.35)
+		for point in m.footprint():
+			block_disk(flat(point),3.35)
 	for i in 6:
 		block_disk(flat(game.centers[i]),game.radii[i]+0.55)
 	for obstacle in obstacles:
@@ -181,7 +181,7 @@ func drive(dt: float):
 	var reach := 0.0
 	if phase == OUTBOUND:
 		if receiver:
-			goal = flat(receiver.position)
+			goal = flat(receiver.to_global(receiver.sockets[0]))
 			reach = 4.6
 		else:
 			goal = flat(game.centers[pile])

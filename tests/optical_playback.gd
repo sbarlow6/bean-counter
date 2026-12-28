@@ -49,12 +49,12 @@ func run():
 	game.minimum_beans = 1000
 	game.maximum_beans = 1000
 	root.add_child(game)
-	var m := Optical.new()
+	var m := preload("res://sorter/optical.tscn").instantiate() as Optical
 	game.add_child(m)
 	m.build(game)
 	m.place()
 	check_flight(m)
-	var receiver := Table.Machine.new()
+	var receiver := preload("res://sorter/machine.tscn").instantiate() as Table.Machine
 	game.add_child(receiver)
 	receiver.build(game)
 	receiver.place()

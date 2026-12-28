@@ -23,6 +23,10 @@ var stroke
 @export_range(0,10000,1) var input_price := 100
 @export_group("Optical sorter")
 @export_range(0,10000,1) var optical_price := 500
+@export_group("Industrial sorter")
+@export_range(0,10000,1) var industrial_price := 1000
+const Industrial := preload("res://sorter/industrial.gd")
+var industrial_button := Button.new()
 const Optical := preload("res://sorter/optical.gd")
 var optical_button := Button.new()
 const Machine := preload("res://sorter/machine.gd")
@@ -728,6 +732,7 @@ func _unhandled_input(event):
 				refresh()
 			KEY_B: buy_sorter()
 			KEY_O: buy_sorter(true)
+			KEY_I: buy_sorter(false,true)
 			KEY_P: toggle_pan()
 			KEY_G: buy_grab()
 			KEY_H: buy_worker()
@@ -886,6 +891,9 @@ func _physics_process(dt):
 		for machine in machines:
 			var before_tick: int = machine.contents[0].size()
 			machine.tick(dt)
+			if machine is Industrial and selected_machine==machine:
+				for i in 3:
+					gate_choices[i].disabled = machine.away(i+1) or not machine.contents[i+1].is_empty()
 			if not machine is Optical and machine.contents[0].size() < before_tick:
 				sounds.machine_effect(machine, "sorter")
 				sounds.machine_effect(machine, "jar")
@@ -901,7 +909,7 @@ func _physics_process(dt):
 			player = player.clamp(Vector3(-29,0,-29),Vector3(29,0,29))
 			for machine in machines:
 				var local: Vector3 = machine.to_local(player)
-				var spine := Vector3(0,0,clampf(local.z,-2.0,0.0))
+				var spine := Vector3(0,0,clampf(local.z,machine.spine_start,machine.spine_end))
 				var offset := local-spine
 				if offset.length()<3.25:
 					player = machine.to_global(spine+offset.normalized()*3.25)
@@ -1079,13 +1087,15 @@ func build_ui():
 	progress.max_value = COUNT
 	progress.add_theme_stylebox_override("background",style("23443e"))
 	progress.add_theme_stylebox_override("fill",style("ffcf73"))
-	place(hint,Control.PRESET_CENTER_BOTTOM,Vector2(-450,-132),Vector2(900,40),20)
+	place(hint,Control.PRESET_CENTER_BOTTOM,Vector2(-450,-159),Vector2(900,40),20)
 	place(upgrade,Control.PRESET_CENTER_BOTTOM,Vector2(-461,-91),Vector2(230,70),18)
 	place(hire,Control.PRESET_CENTER_BOTTOM,Vector2(-17,-91),Vector2(270,70),18)
 	place(pan_button,Control.PRESET_CENTER_BOTTOM,Vector2(-218,-91),Vector2(324,70),18)
 	pan_button.pressed.connect(toggle_pan)
-	place(sorter_button,Control.PRESET_CENTER_BOTTOM,Vector2(120,-98),Vector2(331,38),16)
-	place(optical_button,Control.PRESET_CENTER_BOTTOM,Vector2(120,-56),Vector2(331,38),16)
+	place(sorter_button,Control.PRESET_CENTER_BOTTOM,Vector2(120,-121),Vector2(331,38),16)
+	place(optical_button,Control.PRESET_CENTER_BOTTOM,Vector2(120,-81),Vector2(331,38),16)
+	place(industrial_button,Control.PRESET_CENTER_BOTTOM,Vector2(120,-41),Vector2(331,38),16)
+	industrial_button.pressed.connect(buy_sorter.bind(false,true))
 	optical_button.pressed.connect(buy_sorter.bind(true))
 	sorter_button.pressed.connect(buy_sorter)
 	hint.add_theme_constant_override("outline_size",7)
@@ -1094,6 +1104,8 @@ func build_ui():
 
 func refresh():
 	if selected_machine: refresh_shop()
+	industrial_button.text = "[I] Industrial sorter   /   %d coins" % industrial_price
+	industrial_button.disabled = coins < industrial_price or not hands_free() or carrying!=null or preview_machine!=null
 	optical_button.text = "[O] Optical sorter   /   %d coins" % optical_price
 	optical_button.disabled = coins < optical_price or not hands_free() or carrying!=null or preview_machine!=null
 	sorter_button.text = "[B] Arduino sorter   /   %d coins" % sorter_price
@@ -1175,13 +1187,18 @@ func finish():
 func hands_free() -> bool:
 	return not scooping and held.is_empty() and pan.cargo.is_empty()
 
-func buy_sorter(optical := false):
-	var cost := optical_price if optical else sorter_price
+func buy_sorter(optical := false, industrial := false):
+	var cost := industrial_price if industrial else optical_price if optical else sorter_price
 	if finished or carrying or preview_machine or coins<cost or not hands_free():
 		return
 	coins -= cost
 	pan.hide()
-	preview_machine = Optical.new() if optical else Machine.new()
+	if industrial:
+		preview_machine = preload("sorter/industrial.tscn").instantiate()
+	elif optical:
+		preview_machine = preload("sorter/optical.tscn").instantiate()
+	else:
+		preview_machine = preload("sorter/machine.tscn").instantiate()
 	add_child(preview_machine)
 	preview_machine.build(self)
 	update_preview()
@@ -1193,14 +1210,14 @@ func update_preview():
 	var pos := player+Vector3.FORWARD.rotated(Vector3.UP,yaw)*dist
 	preview_machine.position = pos
 	preview_machine.rotation.y = yaw
-	var rear := pos + Vector3.FORWARD.rotated(Vector3.UP,yaw)*2.0
-	var ok := maxf(absf(rear.x),absf(rear.z))<26 and maxf(absf(pos.x),absf(pos.z))<26
-	for i in 6:
-		if minf(pos.distance_to(centers[i]),rear.distance_to(centers[i]))<radii[i]+3.4:
-			ok = false
-	for m in machines:
-		if minf(pos.distance_to(m.position),rear.distance_to(m.position))<9:
-			ok = false
+	var ok := true
+	for point in preview_machine.footprint():
+		if maxf(absf(point.x),absf(point.z))>=26: ok = false
+		for i in 6:
+			if point.distance_to(centers[i])<radii[i]+3.4: ok = false
+		for m in machines:
+			for other in m.footprint():
+				if point.distance_to(other)<9: ok = false
 	preview_machine.set_valid(ok)
 
 func jar_target() -> Array:
@@ -1212,9 +1229,10 @@ func jar_target() -> Array:
 			var pos: Vector3 = camera.to_local(machine.to_global(machine.sockets[i]))
 			var d := -pos.z
 			if d<=0 or d>10: continue
-			var miss := Vector2(pos.x,maxf(0,absf(pos.y)-0.34*machine.jar_scale)).length()
+			var size: float = machine.input_scale if i==0 else machine.jar_scale
+			var miss := Vector2(pos.x,maxf(0,absf(pos.y)-0.34*size)).length()
 			var score := Vector2(pos.x,pos.y).length()/d + d*0.001
-			if miss<0.53*machine.jar_scale and score<best:
+			if miss<0.53*size and score<best:
 				best = score
 				result = [machine,i]
 	return result
@@ -1222,7 +1240,7 @@ func jar_target() -> Array:
 func aiming_at_rack() -> bool:
 	var origin := carrying.to_local(camera.position)
 	var dir := carrying.global_basis.inverse()*-camera.basis.z
-	return AABB(Vector3(-2.8,0,-2.7),Vector3(5.6,9.4,5.3)).intersects_segment(origin,origin+dir*10)!=null
+	return carrying.rack_bounds.intersects_segment(origin,origin+dir*10)!=null
 
 func can_fill() -> bool:
 	if source.is_empty() or pitch>=0: return false
@@ -1233,7 +1251,7 @@ var fills := {}
 
 func fill_jar(machine: Machine):
 	if not source or fills.has(machine): return
-	var count := mini(machine.capacity-machine.contents[0].size(),source.size())
+	var count := mini(machine.input_capacity-machine.contents[0].size(),source.size())
 	if count <= 0: return
 	var point := landing()
 	if carrying == machine and machine.taken == 0:
@@ -1339,7 +1357,7 @@ func machine_action() -> bool:
 	if carrying:
 		var k := carrying.taken
 		var beans_in_jar: Array = carrying.contents[k]
-		if k==2 and carrying is Optical and beans_in_jar:
+		if carrying is Optical and k==carrying.reject_slot and beans_in_jar:
 			var receiver := jar_target()
 			if receiver:
 				start_player_pour(0,receiver[0])
@@ -1354,7 +1372,7 @@ func machine_action() -> bool:
 		elif k>0 and zone()==carrying.destination(k) and beans_in_jar:
 			start_player_pour(carrying.destination(k))
 			return true
-		elif k==0 and beans_in_jar.size()<carrying.capacity and can_fill():
+		elif k==0 and beans_in_jar.size()<carrying.input_capacity and can_fill():
 			fill_jar(carrying)
 			return true
 		if aiming_at_rack():
@@ -1390,19 +1408,19 @@ func machine_hint():
 		if fills.has(carrying): action = "Scooping"
 		elif k==0 and n==0: action = "Click the mixed pile to fill"
 		if k>0 and n: action = "Click the matching pile to deliver"
-		if carrying is Optical and k==2 and n:
+		if carrying is Optical and k==carrying.reject_slot and n:
 			action = "Click mixed pile or any sorter input"
 			if carrying.matching_pile:
 				action = "Click %s pile, mixed pile or sorter input" % NAMES[carrying.matching_pile-1]
 			var receiver := jar_target()
 			if receiver:
-				var space: int = receiver[0].capacity-receiver[0].contents[0].size()
+				var space: int = receiver[0].input_capacity-receiver[0].contents[0].size()
 				action = "Click to top up input" if space else "Input full"
 		elif aiming_at_rack(): action = "Click to reattach"
 		if player_pour: action = "Pouring"
-		hint.text = "%s   %d / %d    ·    %s" % [carrying.jar_name(k),n,carrying.capacity,action]
+		hint.text = "%s   %d / %d    ·    %s" % [carrying.jar_name(k),n,carrying.limit(k),action]
 	elif panel_target():
-		hint.text = "Click for optical upgrades and color" if panel_target() is Optical else "Click for sorter upgrades"
+		hint.text = "Click for upgrades and color settings" if panel_target() is Optical else "Click for sorter upgrades"
 	elif hands_free():
 		var target := jar_target()
 		if target:
@@ -1410,7 +1428,7 @@ func machine_hint():
 			var n: int = target[0].contents[i].size()
 			var m: Machine = target[0]
 			var action := "Processing" if i==0 and n else "Click to take"
-			hint.text = "%s %s   ·   %d / %d" % [action,m.jar_name(i),n,m.capacity]
+			hint.text = "%s %s   ·   %d / %d" % [action,m.jar_name(i),n,m.limit(i)]
 
 var selected_machine: Machine
 var shade_layer := ColorRect.new()
@@ -1418,6 +1436,7 @@ var shop_title := Label.new()
 var shop_buttons := [Button.new(),Button.new(),Button.new()]
 var pickup_sliders := [HSlider.new(),HSlider.new()]
 var pickup_labels := [Label.new(),Label.new()]
+var gate_choices := [OptionButton.new(),OptionButton.new(),OptionButton.new()]
 var color_choice := OptionButton.new()
 var reject_choice := OptionButton.new()
 var shop_panel := Panel.new()
@@ -1452,6 +1471,13 @@ func build_shop():
 		slider.step = 1
 		slider.value_changed.connect(change_pickup.bind(i))
 	place(reject_choice,0,Vector2(24,366),Vector2(452,40),17,panel)
+	for i in gate_choices.size():
+		var choice: OptionButton = gate_choices[i]
+		place(choice,0,Vector2(24+152*i,416),Vector2(148,40),16,panel)
+		choice.fit_to_longest_item = false
+		for color in NAMES:
+			choice.add_item("%d · %s" % [i+1,color])
+		choice.item_selected.connect(change_gate.bind(i))
 	place(color_choice,0,Vector2(24,416),Vector2(452,40),17,panel)
 	for color in NAMES:
 		color_choice.add_item("Output color · "+color)
@@ -1504,7 +1530,7 @@ func refresh_receivers(machine: Optical):
 	for i in machines.size():
 		var other = machines[i]
 		if other == machine: continue
-		var kind := "Optical" if other is Optical else "Arduino"
+		var kind := "Industrial" if other is Industrial else "Optical" if other is Optical else "Arduino"
 		reject_choice.add_item("Rejects → %s #%d input" % [kind,i+1],i+1)
 		if other == machine.reject_receiver:
 			reject_choice.select(reject_choice.item_count-1)
@@ -1521,6 +1547,14 @@ func change_receiver(index: int):
 	var id := reject_choice.get_item_id(index)
 	selected_machine.reject_receiver = machines[id-1] if id > 0 and id <= machines.size() else null
 	selected_machine.reject_pile = maxi(0,id-machines.size())
+
+func change_gate(index: int, gate: int):
+	var m := selected_machine as Industrial
+	if not m: return
+	if not m.contents[gate+1] and not m.away(gate+1) and index not in m.targets:
+		m.targets[gate] = index
+		m.refresh_jar(gate+1)
+	refresh_shop()
 
 func change_color(index: int):
 	var m := selected_machine
@@ -1545,15 +1579,25 @@ func refresh_shop():
 	var m := selected_machine
 	var optical := m is Optical
 	var level := m.speed_level
-	var kind := "Optical" if optical else "Arduino"
+	var kind := "Industrial" if m is Industrial else "Optical" if optical else "Arduino"
 	var speed := "%s s per bean" % Machine.INTERVALS[level]
 	var next := "%s s per bean" % Machine.INTERVALS[mini(level+1,3)]
 	update_pickup(0,m.output_percent)
 	for control in [pickup_labels[1],pickup_sliders[1],reject_choice,color_choice]:
 		control.visible = optical
+	color_choice.visible = optical and not m is Industrial
+	for i in gate_choices.size():
+		var choice: OptionButton = gate_choices[i]
+		choice.visible = m is Industrial
+		if m is Industrial:
+			choice.select(m.targets[i])
+			choice.disabled = not m.contents[i+1].is_empty() or m.away(i+1)
+			choice.tooltip_text = "Empty and return this jar to change its color" if choice.disabled else "Select a distinct color"
+			for shade in NAMES.size():
+				choice.set_item_disabled(shade,shade in m.targets and shade!=m.targets[i])
 	if optical:
-		speed = "%d beans/sec" % Optical.RATES[level]
-		next = "%d beans/sec" % Optical.RATES[mini(level+1,2)]
+		speed = "%d beans/sec" % m.rates[level]
+		next = "%d beans/sec" % m.rates[mini(level+1,2)]
 		update_pickup(1,m.reject_percent)
 		color_choice.select(m.target)
 		color_choice.disabled = not m.contents[1].is_empty()

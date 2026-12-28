@@ -10,7 +10,7 @@ func run():
 	game.minimum_beans = 1000
 	game.maximum_beans = 1000
 	root.add_child(game)
-	var machine := Table.Machine.new()
+	var machine := preload("res://sorter/machine.tscn").instantiate() as Table.Machine
 	game.add_child(machine)
 	machine.build(game)
 	machine.place()

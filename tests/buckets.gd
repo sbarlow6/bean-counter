@@ -1,7 +1,7 @@
 extends SceneTree
 func _initialize(): call_deferred("run")
 func run():
-	for mode in [1,2]:
+	for mode in [1,2,3]:
 		var s = load("res://table.tscn").instantiate()
 		seed(42)
 		s.minimum_beans=50000
@@ -11,7 +11,7 @@ func run():
 		await physics_frame
 		s.coins=1000
 		var job
-		s.buy_sorter(mode==2)
+		s.buy_sorter(mode==2,mode==3)
 		var m=s.preview_machine
 		s.preview_machine=null
 		m.place()
@@ -27,7 +27,7 @@ func run():
 			await physics_frame
 		print(mode," count ",job.caught.size()," peak ",job.peak," spilled ",job.spilled," emitted ",job.emitted," remaining ",s.source.size())
 		assert(job.peak<=250 and job.grains.is_empty())
-		assert(job.caught.size()>0 and job.caught.size()<m.capacity)
+		assert(job.caught.size()>0 and job.caught.size()<m.input_capacity)
 		var before=m.contents[0].duplicate()
 		s.player=Vector3(0,0,4)
 		s.pitch=-0.9

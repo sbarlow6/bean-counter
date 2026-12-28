@@ -39,8 +39,8 @@ func prepare(sender, index: int, pile: int, destination) -> bool:
 	limit = load_count
 	if receiver:
 		if receiver.away(0): return false
-		limit = mini(limit,receiver.capacity-receiver.contents[0].size())
-		target = receiver.to_global(receiver.sockets[0])+Vector3.UP*0.72*receiver.jar_scale
+		limit = mini(limit,receiver.input_capacity-receiver.contents[0].size())
+		target = receiver.to_global(receiver.sockets[0])+Vector3.UP*0.72*receiver.input_scale
 	elif to_source:
 		target = game.centers[0]+Vector3.UP*game.source_peak(game.source.size()+limit)
 	else:
@@ -152,7 +152,7 @@ func release():
 				mouth += offset
 				mouth.y = maxf(0.05,game.source_peak(game.source.size()+transit.size()+1)-0.58*offset.length())
 			else:
-				mouth += spread.limit_length(0.21*receiver.jar_scale)
+				mouth += spread.limit_length(0.21*receiver.input_scale)
 			# A player can aim at an elevated hopper. Leave enough time
 			# to crest the rim and arrive moving downward.
 			var duration := sqrt(maxf(0.1,absf(start.origin.y-mouth.y))/14.7)
@@ -210,14 +210,14 @@ func catch_stream(dt: float):
 		batch.set_instance_transform(index,start)
 		var depth: float = maxf(0.05,start.origin.y-receiver.input_poses[index].origin.y)
 		receiver.hopper.moving[index] = {"start":start,"current":start,"age":0.0,
-			"duration":sqrt(depth*receiver.jar_scale/14.7)}
+			"duration":sqrt(depth*receiver.input_scale/14.7)}
 		index += 1
 
 func advance_tip() -> bool:
 	if receiver:
 		# The running belt frees slots after pickup. Reserve one per airborne
 		# bean, since those aren't in the receiver's contents yet.
-		var free: int = receiver.capacity-receiver.contents[0].size()-transit.size()
+		var free: int = receiver.input_capacity-receiver.contents[0].size()-transit.size()
 		limit = mini(load_count,sent+maxi(0,free))
 	var angle := Motion.pitch(time)
 	if limit<load_count: angle = minf(angle,2.28)

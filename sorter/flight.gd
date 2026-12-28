@@ -25,7 +25,7 @@ func _init(owner_drone, model):
 	body = model
 	machine = owner_drone.machine
 	game = owner_drone.game
-	size = machine.jar_scale
+	size = machine.input_scale
 	var line := CylinderMesh.new()
 	line.top_radius = 0.022
 	line.bottom_radius = 0.022
@@ -163,10 +163,10 @@ func advance(dt: float) -> bool:
 				lead *= 1.1-0.82*smoothstep(0.55,1.0,job.elapsed/job.duration)
 				goal = hover-heading.z*(job.drag_distance*pull+lead)
 				goal.y += 0.65*smoothstep(0.7,1,pull)
-				payload = float(machine.contents[0].size())/machine.capacity
+				payload = float(machine.contents[0].size())/machine.input_capacity
 			else:
 				job = null
-				payload = float(machine.contents[0].size())/machine.capacity
+				payload = float(machine.contents[0].size())/machine.input_capacity
 				velocity.y -= 3.6*payload
 				swing = -heading.z*0.55+Vector3.UP*0.4
 				stage = HOIST

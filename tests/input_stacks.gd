@@ -11,7 +11,7 @@ func run():
 	game.minimum_beans = 1000
 	game.maximum_beans = 1000
 	root.add_child(game)
-	for m in [Table.Machine.new(),Optical.new()]:
+	for m in [preload("res://sorter/machine.tscn").instantiate() as Table.Machine,preload("res://sorter/optical.tscn").instantiate() as Optical]:
 		game.add_child(m)
 		m.build(game)
 		m.place()
