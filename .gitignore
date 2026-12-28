@@ -18,3 +18,5 @@ export_credentials.cfg
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+/.sound/
