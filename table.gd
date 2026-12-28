@@ -61,7 +61,7 @@ var stats := Label.new()
 var elapsed := 0.0
 
 # Sweep an oval cross-section along a curved spine, narrowing at the hilum.
-func bean_point(i: int, j: int) -> Vector3:
+static func bean_point(i: int, j: int) -> Vector3:
 	var t := PI * (i / 14.0 - 0.5)
 	var u := sin(t)
 	var angle := TAU * j / 10.0
@@ -72,7 +72,7 @@ func bean_point(i: int, j: int) -> Vector3:
 	return Vector3(0.52 * u, 0.23 * fullness * sin(angle),
 		0.095 * u * u - 0.025 + fullness * (0.29 * side - inset))
 
-func bean_mesh() -> ArrayMesh:
+static func bean_mesh() -> ArrayMesh:
 	var surface := SurfaceTool.new()
 	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
 	for i in 15:

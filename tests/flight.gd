@@ -1,0 +1,58 @@
+extends SceneTree
+
+func _initialize():
+	call_deferred("run")
+
+func run():
+	for scenario in [[false,50000],[true,50000],[false,1]]:
+		var large = scenario[0]
+		var count = scenario[1]
+		var game = load("res://table.tscn").instantiate()
+		seed(42)
+		game.minimum_beans = count
+		game.maximum_beans = count
+		root.add_child(game)
+		await physics_frame
+		await physics_frame
+		game.coins = 1000
+		game.buy_sorter(large)
+		var m = game.preview_machine
+		game.preview_machine = null
+		m.position = Vector3(6,0,10)
+		m.rotation.y = 1.2
+		m.place()
+		m.install(true)
+		var drone = m.flyer
+		var jar = m.jars[0]
+		var stages := {}
+		var pulled := false
+		for frame in 1400:
+			drone.step(1.0/60)
+			if game.fills.has(m):
+				var job = game.fills[m]
+				if job.elapsed == 0:
+					var start: Vector3 = job.bucket_pose(0).origin
+					assert(start.dot(job.contact.basis.z)>drone.flight.site.dot(job.contact.basis.z))
+					assert((drone.position-start).slide(Vector3.UP).length()<0.06)
+					assert((jar.position-start).slide(Vector3.UP).length()<0.06)
+				var t = (job.elapsed-job.REACH)/job.duration
+				if t>0.35 and t<0.65:
+					var rim = jar.position+jar.basis.y*0.65
+					var lead = (rim-drone.position).dot(job.contact.basis.z)
+					assert(lead>0.15)
+					pulled = true
+				if t>=1:
+					assert(jar.position.y>job.bucket_pose(0).origin.y)
+			var stage = drone.flight.stage
+			stages[stage] = true
+			if not m.away(0): break
+			await physics_frame
+		assert(pulled and stages.size()==9 and not m.away(0))
+		print("Returned ",m.contents[0].size()," of ",mini(count,m.capacity))
+		assert(m.contents[0].size()>0 and m.contents[0].size()<=m.capacity)
+		assert(m.contents[0].size()+game.source.size()==count)
+		assert(jar.position==m.sockets[0] and not jar.top_level)
+		game.queue_free()
+		await process_frame
+	print("PASS")
+	quit()
