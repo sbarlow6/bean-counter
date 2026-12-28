@@ -61,6 +61,10 @@ var ghost := true
 var valid := false
 var elapsed := 0.0
 var chute := Node3D.new()
+const CHUTE_FRACTION := 0.33
+var servo: AudioStreamPlayer3D
+var chute_from := 0.0
+var chute_delta := 0.0
 var wheel: MeshInstance3D
 var transit: MeshInstance3D
 var status := Label3D.new()
@@ -297,6 +301,38 @@ func dock():
 	jar.transform = Transform3D(Basis.IDENTITY.scaled(Vector3.ONE*jar_scale),sockets[taken])
 	taken = -1
 
+func move_chute(angle: float, interval: float, new_bean: bool):
+	if new_bean:
+		chute_from = chute.rotation.y
+		chute_delta = angle_difference(chute_from, angle)
+		if absf(chute_delta) < 0.001:
+			chute_delta = 0.0
+			return
+		if not servo:
+			servo = game.sounds.create_servo(chute)
+	if chute_delta == 0.0: return
+	# Finish aiming as the bean reaches the chute, at every upgrade level.
+	var duration := interval * CHUTE_FRACTION
+	var lead := 0.060 if speed_level == 0 else 0.0
+	var progress := clampf((elapsed - lead) / (duration - lead), 0.0, 1.0)
+	chute.rotation.y = chute_from + chute_delta * (1.0 - pow(1.0 - progress, 3))
+	servo.pitch_scale = servo.stream.get_length() / duration
+	servo.stream_paused = false
+	if new_bean: servo.play()
+	if progress >= 1.0:
+		chute_delta = 0.0
+		servo.stop()
+
+func route(bean) -> int:
+	return bean.get_meta("shade")+1
+
+# -1 means no input, 0 means runnable, otherwise the blocking output slot.
+func waiting_for_output() -> int:
+	if away(0) or contents[0].is_empty(): return -1
+	if displays[0].visible_instance_count+hopper.exits.size()!=contents[0].size(): refresh_jar(0)
+	var k := route(hopper.next(contents[0]))
+	return k if away(k) or contents[k].size()>=capacity else 0
+
 func tick(dt):
 	if ghost: return
 	hopper.advance(self,dt)
@@ -306,29 +342,33 @@ func tick(dt):
 	if rover: rover.step(dt)
 	var interval: float = INTERVALS[speed_level]
 	if away(0) or contents[0].is_empty():
+		if servo: servo.stop()
+		chute_delta = 0.0
 		elapsed = 0.0
 		status.text = "REFILL" if away(0) else "READY"
 		return
 	if displays[0].visible_instance_count+hopper.exits.size()!=contents[0].size(): refresh_jar(0)
 	var b = hopper.next(contents[0])
-	var k: int = b.get_meta("shade")+1
+	var k := route(b)
 	if away(k) or contents[k].size()>=CAPACITY:
+		if servo: servo.stream_paused = true
 		status.text = "WAIT: "+game.NAMES[k-1]
 		return
+	var start_turn := hopper.exits.is_empty() or elapsed == 0.0
 	if not hopper.exits: hopper.release(self,1.0)
 	elapsed += dt
 	var t := minf(1,elapsed/interval)
 	var target: Vector3 = SOCKETS[k]+Vector3.UP*0.68
 	var angle := atan2(target.x,target.z-chute.position.z)
-	chute.rotation.y = lerp_angle(chute.rotation.y,angle,minf(1,dt*6))
+	move_chute(angle, interval, start_turn)
 	wheel.rotation.y += dt*1.4
 	status.text = "SORTING  %d" % contents[0].size()
 	transit.visible = true
 	transit.material_override.albedo_color = Color(game.COLORS[k-1])
 	transit.transform = hopper.outlet(0,minf(1,t/0.17),sockets[0],jar_scale)
 	var chute_start := Vector3(0,3.7,-0.18)
-	transit.position = transit.position.lerp(chute_start,smoothstep(0.17,0.33,t))
-	transit.position = transit.position.lerp(target,clampf((t-0.33)/0.67,0.0,1.0))
+	transit.position = transit.position.lerp(chute_start,smoothstep(0.17,CHUTE_FRACTION,t))
+	transit.position = transit.position.lerp(target,clampf((t-CHUTE_FRACTION)/(1.0-CHUTE_FRACTION),0.0,1.0))
 	transit.basis = transit.basis.orthonormalized().slerp(Basis.IDENTITY,smoothstep(0.33,1,t)).scaled(Vector3.ONE*JAR_FILLS.BEAN_SCALE)
 	if elapsed>=interval-0.000001:
 		elapsed = maxf(0.0,elapsed-interval)

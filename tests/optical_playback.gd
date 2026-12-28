@@ -64,8 +64,14 @@ func run():
 		m.speed_level = level
 		m.contents[0].assign(game.beans)
 		m.refresh_jar(0)
+		var first_voice := m.next_voice
 		for step in 60:
 			m.tick(1.0/60)
+			var delivered: int = m.contents[1].size()+m.contents[2].size()
+			assert(m.next_voice == (first_voice + delivered) % 4)
+		assert(m.voices.size() == 4)
+		for voice in m.voices:
+			assert(voice.playing and voice.max_polyphony == 1)
 		assert(m.contents[1].size()+m.contents[2].size()==Optical.RATES[level])
 		for k in [1,2]:
 			assert(m.displays[k].visible_instance_count==m.contents[k].size())
@@ -76,7 +82,28 @@ func run():
 		var before: int = m.contents[2].size()
 		for j in 98:
 			receiver.contents[0].append(match_bean)
-		game.pour_rejects(receiver,m)
+		receiver.refresh_jar(0)
+		game.carrying = m
+		var held_pose: Transform3D = m.jars[2].transform
+		var checked_rim := false
+		game.start_player_pour(0,receiver)
+		assert(receiver.incoming==1 and m.contents[2].size()==before)
+		for frame in 300:
+			game.advance_player_pour(1.0/60)
+			if not game.player_pour: break
+			if not checked_rim and game.player_pour.sent>0:
+				var pose: Transform3D = m.jars[2].global_transform
+				var rim := pose*Vector3(0,0.71,0.46)
+				var mouth: Vector3 = receiver.jars[0].to_global(Vector3.UP*0.72)
+				assert(rim.y>mouth.y and (rim-mouth).slide(Vector3.UP).length()<0.001)
+				game.yaw += 0.5
+				game.update_view()
+				assert(m.jars[2].global_transform.is_equal_approx(pose))
+				checked_rim = true
+		assert(checked_rim and not m.jars[2].top_level)
+		assert(m.jars[2].transform.is_equal_approx(held_pose))
+		assert(not game.player_pour and receiver.incoming==0 and receiver.contents[0].size()==100)
+		game.carrying = null
 		assert(m.contents[2].size()==before-2)
 		assert(m.falling[2].size()==before-2)
 		receiver.contents[0].clear()
@@ -96,7 +123,9 @@ func run():
 		m.tick(1.0/60)
 	assert(m.contents[1].size()==1000 and m.falling[1].size()>=44)
 	m.contents[0].append(match_bean)
+	var blocked_voice := m.next_voice
 	m.tick(2.0)
+	assert(m.next_voice == blocked_voice)
 	assert(m.contents[0].size()==1 and m.falling[1].is_empty())
 	m.contents[1].clear()
 	m.refresh_jar(1)

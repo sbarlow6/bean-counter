@@ -2,6 +2,9 @@ extends "res://sorter/machine.gd"
 
 const RUNS = preload("sorter_runs.res")
 const RATES = RUNS.RATES
+const MAX_VOICES := 4
+var voices: Array[AudioStreamPlayer3D] = []
+var next_voice := 0
 var fill_level := [-1,-1,-1]
 const BUCKETS = preload("bucket_fills.res")
 var falling := [{},{},{}]
@@ -151,6 +154,13 @@ func place():
 	super.place()
 	tick(0.0)
 
+func play_handoff():
+	# Reuse the oldest voice instead of queuing sounds behind the belt.
+	if next_voice == voices.size():
+		voices.append(game.sounds.create_optical_voice(self))
+	game.sounds.play_optical_voice(voices[next_voice])
+	next_voice = (next_voice + 1) % MAX_VOICES
+
 func tick(dt):
 	if ghost: return
 	hopper.advance(self,dt)
@@ -179,6 +189,7 @@ func tick(dt):
 			if elapsed+0.000001<interval: break
 			elapsed = maxf(0,elapsed-interval)
 			contents[k].append(hopper.deliver(feed))
+			play_handoff()
 			if feed: hopper.pipeline = mini(BELT_SLOTS,hopper.pipeline+1)
 			refresh_jar(k)
 			if elapsed > 0.0:

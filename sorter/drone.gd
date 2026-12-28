@@ -6,7 +6,8 @@ var game
 var air: bool
 var receiver
 var delivery_pile := 0
-var idle_pickups := {}
+const IDLE_DELAY := 1.0
+var idle_time := 0.0
 var phase := IDLE
 var slot := -1
 var base := Vector3.ZERO
@@ -52,38 +53,49 @@ func choose_dock() -> Vector3:
 		if space >= 0.5: break
 	return best
 
+func select_output(dt: float) -> int:
+	# Only count time at the dock. Returning the missing jar can unblock
+	# the next bean, even if the machine was stopped for the entire trip.
+	var blocked: int = machine.waiting_for_output()
+	if blocked == 0 or not machine.deliver_when_idle:
+		idle_time = 0.0
+	else:
+		idle_time += dt
+	var best := -1
+	var priority := 0
+	for i in range(1,machine.contents.size()):
+		var count: int = machine.contents[i].size()
+		if not count or machine.away(i): continue
+		var rejects: bool = machine.destination(i)==0
+		if count<machine.capacity:
+			if idle_time<IDLE_DELAY: continue
+			var percent: int = machine.reject_percent if rejects else machine.output_percent
+			if count*100<machine.capacity*percent: continue
+		if rejects and machine.reject_receiver:
+			var target = machine.reject_receiver
+			if target.incoming or target.away(0) or target.contents[0].size()>=target.capacity: continue
+		var rank := 3 if i==blocked else (2 if count==machine.capacity else 1)
+		if rank>priority:
+			best = i
+			priority = rank
+	return best
+
 func step(dt: float):
-	# Remember all partial jars even if the input refills during the first trip.
-	if not air:
-		if not machine.deliver_when_idle:
-			idle_pickups.clear()
-		elif machine.contents[0].is_empty() or not idle_pickups.is_empty():
-			for i in range(1,machine.contents.size()):
-				if machine.away(i) or machine.contents[i].is_empty():
-					idle_pickups.erase(i)
-				elif machine.contents[0].is_empty():
-					idle_pickups[i] = true
 	if phase == IDLE:
 		if air:
 			if machine.incoming or game.source.is_empty() or machine.contents[0] or machine.away(0): return
 			slot = 0
 		else:
-			for i in range(1,machine.contents.size()):
-				if machine.away(i) or machine.contents[i].is_empty(): continue
-				var rejects: bool = machine.destination(i) == 0
-				var percent: int = machine.reject_percent if rejects else machine.output_percent
-				if not idle_pickups.has(i) and machine.contents[i].size()*100 < machine.capacity*percent: continue
-				if rejects and machine.reject_receiver:
-					var target = machine.reject_receiver
-					if target.incoming or target.away(0) or target.contents[0].size() >= target.capacity: continue
-					receiver = target
+			slot = select_output(dt)
+			if slot<0: return
+			idle_time = 0.0
+			delivery_pile = machine.destination(slot)
+			if delivery_pile==0:
+				if machine.reject_receiver:
+					receiver = machine.reject_receiver
 					receiver.incoming += 1
-				delivery_pile = machine.destination(i)
-				if rejects and machine.reject_pile == machine.single_color_pile():
+				elif machine.reject_pile == machine.single_color_pile():
 					delivery_pile = machine.reject_pile
-				slot = i
-				break
-			if slot < 0: return
 			retry = 0
 		if air:
 			flight.attach(machine.jars[slot])
@@ -176,9 +188,7 @@ func drive(dt: float):
 			reach = game.radii[pile]+1.7
 	var distance := flat(position).distance_to(goal)
 	if phase == OUTBOUND and distance <= reach:
-		if not receiver and pile==0:
-			game.return_rejects(machine)
-		elif delivery.begin():
+		if delivery.begin():
 			phase = POUR
 			return
 		elif receiver:
