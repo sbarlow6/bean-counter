@@ -1,6 +1,6 @@
 extends Node3D
 
-enum { IDLE, PICKUP, OUTBOUND, RETURN, LOWER }
+enum { IDLE, PICKUP, OUTBOUND, RETURN, LOWER, POUR }
 var machine
 var game
 var air: bool
@@ -13,6 +13,7 @@ var base := Vector3.ZERO
 var grid := AStarGrid2D.new()
 var path := PackedVector2Array()
 var retry := 0.0
+var delivery
 var flight
 
 func setup(owner_machine, flying: bool):
@@ -26,6 +27,7 @@ func setup(owner_machine, flying: bool):
 		base = machine.to_global(machine.sockets[0])+Vector3.UP*(0.71*machine.jar_scale+0.85)
 		flight = preload("flight.gd").new(self,body)
 	else:
+		delivery = preload("delivery.gd").new(self)
 		grid.region = Rect2i(-29,-29,59,59)
 		grid.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_ONLY_IF_NO_OBSTACLES
 		grid.update()
@@ -73,7 +75,7 @@ func step(dt: float):
 				if not idle_pickups.has(i) and machine.contents[i].size()*100 < machine.capacity*percent: continue
 				if rejects and machine.reject_receiver:
 					var target = machine.reject_receiver
-					if target.away(0) or target.contents[0].size() >= target.capacity: continue
+					if target.incoming or target.away(0) or target.contents[0].size() >= target.capacity: continue
 					receiver = target
 					receiver.incoming += 1
 				delivery_pile = machine.destination(i)
@@ -94,7 +96,14 @@ func step(dt: float):
 			jar.top_level = false
 			dock_jar(jar)
 		return
-	if phase == PICKUP:
+	if phase == POUR:
+		if delivery.advance(dt):
+			if receiver:
+				receiver.incoming -= 1
+				receiver = null
+			phase = RETURN
+			retry = 0
+	elif phase == PICKUP:
 		var mount: Vector3 = Vector3.UP*(0.65+0.69*machine.jar_scale)
 		jar.position = jar.position.move_toward(mount,dt*6)
 		if jar.position == mount: phase = OUTBOUND
@@ -105,6 +114,7 @@ func step(dt: float):
 			dock_jar(jar)
 	else:
 		drive(dt)
+	delivery.arms(jar if slot>=0 else null)
 
 func dock_jar(jar: Node3D):
 	jar.reparent(machine,false)
@@ -166,16 +176,14 @@ func drive(dt: float):
 			reach = game.radii[pile]+1.7
 	var distance := flat(position).distance_to(goal)
 	if phase == OUTBOUND and distance <= reach:
-		if receiver:
-			if not receiver.away(0):
-				game.pour_rejects(receiver,machine)
-			# Bring any excess back when the receiving jar is smaller or busy.
+		if not receiver and pile==0:
+			game.return_rejects(machine)
+		elif delivery.begin():
+			phase = POUR
+			return
+		elif receiver:
 			receiver.incoming -= 1
 			receiver = null
-		elif pile == 0:
-			game.return_rejects(machine)
-		elif machine.destination(slot) != 0 or machine.single_color_pile() == pile:
-			game.empty_jar(machine,slot)
 		phase = RETURN
 		retry = 0
 		return
