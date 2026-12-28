@@ -3,6 +3,11 @@ extends SceneTree
 func _initialize():
 	call_deferred("run")
 
+func check_scoop_audio(s):
+	var player = s.sounds.get_child(-1)
+	assert(player is AudioStreamPlayer)
+	assert(player.stream == s.sounds.CLIPS["scoop"] and player.playing)
+
 func run():
 	var s = load("res://table.tscn").instantiate()
 	seed(42)
@@ -21,6 +26,7 @@ func run():
 	s.coins = 1030
 	s.toggle_pan()
 	s.use_pan()
+	check_scoop_audio(s)
 	for i in 80: await physics_frame
 	assert(s.pan.cargo.size()==30)
 	s.update_pan(6)
@@ -40,6 +46,7 @@ func run():
 	m.detach(0)
 	for j in 60: await physics_frame
 	s.fill_jar(m)
+	check_scoop_audio(s)
 	for i in 110:
 		await physics_frame
 		if not s.fills: break

@@ -118,7 +118,10 @@ func box(pos: Vector3, size: Vector3, visible_mesh := false):
 		visual.mesh = mesh
 		wall.add_child(visual)
 
+var sounds := preload("res://audio/effects.gd").new()
+
 func _ready():
+	add_child(sounds)
 	COUNT = randi_range(minimum_beans,maximum_beans)
 	add_child(camera)
 	camera.add_child(pan)
@@ -632,6 +635,7 @@ func drop():
 		deposit(group)
 		return
 
+	sounds.effect("tap" if group.size() == 1 else "pour")
 	# Misses are a separate pool. Only the player can recover these beans.
 	var target := landing().clamp(Vector3(-28,0,-28),Vector3(28,0,28))
 	for i in group.size():
@@ -657,7 +661,7 @@ func drop():
 		render_body(b)
 	refresh()
 
-func deposit(group):
+func deposit(group, machine: Node3D = null):
 	var pile = piles[group[0].get_meta("shade")]
 	var before := delivered.size()
 	for b in group:
@@ -674,6 +678,12 @@ func deposit(group):
 	@warning_ignore("integer_division")
 	var earned := delivered.size()/5 - before/5
 	coins += earned
+	sounds.payout(earned)
+	var sound := "tap" if group.size() == 1 else "pour"
+	if machine:
+		sounds.machine_effect(machine, sound)
+	else:
+		sounds.effect(sound)
 	reward(group.size(),earned)
 	refresh()
 	if delivered.size() == COUNT:
@@ -695,6 +705,7 @@ func _unhandled_input(event):
 				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED else Input.MOUSE_MODE_CAPTURED
 			KEY_C:
 				coins += 100
+				sounds.payout(100)
 				refresh()
 			KEY_B: buy_sorter()
 			KEY_O: buy_sorter(true)
@@ -767,6 +778,7 @@ func use_pan():
 		if best == INF:
 			return
 		pos = anchor.position
+	sounds.effect("scoop")
 	stroke = Scoop.new(self,pos)
 	scooping = true
 	refresh()
@@ -778,6 +790,7 @@ func advance_scoop(dt):
 	var done: bool = stroke.advance(dt)
 	hint.text = "Scooping    ·    %d / %d" % [stroke.caught.size(),pan.CAPACITY]
 	if done:
+		if stroke.caught: sounds.effect("pan")
 		scooping = false
 		stroke = null
 		refresh()
@@ -849,7 +862,11 @@ func _physics_process(dt):
 	if not finished:
 		elapsed += dt
 		for machine in machines:
+			var before_tick: int = machine.contents[0].size()
 			machine.tick(dt)
+			if machine.contents[0].size() < before_tick:
+				sounds.machine_effect(machine, "sorter")
+				sounds.machine_effect(machine, "jar")
 		for worker in workers:
 			step_worker(worker,dt)
 		if jumps_used:
@@ -1119,6 +1136,7 @@ func reward(n,earned):
 	rise.tween_callback(label.queue_free)
 
 func finish():
+	sounds.effect("complete")
 	if selected_machine: close_shop()
 	finished = true
 	if preview_machine: preview_machine.hide()
@@ -1219,11 +1237,13 @@ func fill_jar(machine: Machine):
 	if count <= 0: return
 	var point := landing()
 	if carrying == machine and machine.taken == 0:
+		sounds.effect("scoop")
 		var anchor = aimed()
 		if anchor and anchor.index >= 0: point = anchor.position
 		fills[machine] = Scoop.new(self,point,machine)
 		return
 	else:
+		sounds.machine_effect(machine, "scoop")
 		# Trim the excess left by previous cuts before opening another patch.
 		var site: int = excess.find_key(true) if excess else source.size()-1
 		point = slots[site]
@@ -1387,7 +1407,8 @@ func empty_jar(machine: Machine, k: int):
 		display(group[j],start)
 	machine.contents[k].clear()
 	machine.refresh_jar(k)
-	deposit(group)
+	var hand_held := carrying == machine and machine.taken == k
+	deposit(group, null if hand_held else machine)
 
 var selected_machine: Machine
 var shade_layer := ColorRect.new()
