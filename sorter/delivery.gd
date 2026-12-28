@@ -176,6 +176,8 @@ func tip(t: float, pitch: float):
 func release():
 	var group := []
 	while sent<limit and time*30>=pour_paths[sent].size()-1:
+		if sent == 0:
+			game.sounds.spatial_effect(jar, "tap" if limit == 1 else "pour")
 		var bean = machine.contents[slot].pop_back()
 		var start: Transform3D = jar.global_transform*machine.displays[slot].get_instance_transform(load_count-sent-1)
 		game.display(bean,start)
@@ -192,6 +194,9 @@ func release():
 		var before: int = game.coins
 		game.deposit(group,true)
 		earned += game.coins-before
+		# Batch the bell across frames, before a final deposit stops the simulation.
+		if sent == limit:
+			game.sounds.payout(earned)
 	if machine.displays[slot].visible_instance_count!=load_count-sent:
 		machine.refresh_jar(slot)
 

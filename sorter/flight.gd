@@ -154,6 +154,7 @@ func advance(dt: float) -> bool:
 					job.raised.origin.y += 0.85
 					game.fills[machine] = job
 					stage = CUT
+					game.sounds.spatial_effect(jar, "scoop")
 		CUT:
 			if game.fills.has(machine):
 				# Start pulling as the bucket tips, then brake ahead of the rim.

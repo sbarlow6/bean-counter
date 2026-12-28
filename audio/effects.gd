@@ -22,14 +22,17 @@ func effect(key: String):
 	play_clip(CLIPS[key], -17.0, variation.randf_range(0.94, 1.06))
 
 func machine_effect(machine: Node3D, key: String):
+	spatial_effect(machine, key, Vector3.UP * 3.5)
+
+func spatial_effect(source: Node3D, key: String, offset := Vector3.ZERO):
 	var now := Time.get_ticks_msec()
 	var stamp := "last_audio_" + key
-	if now - machine.get_meta(stamp, -200) < 150:
+	if now - source.get_meta(stamp, -200) < 150:
 		return
-	machine.set_meta(stamp, now)
+	source.set_meta(stamp, now)
 	var player := AudioStreamPlayer3D.new()
-	machine.add_child(player)
-	player.position = Vector3.UP * 3.5
+	source.add_child(player)
+	player.position = offset
 	player.unit_size = 3.0
 	player.max_distance = 18.0
 	player.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_SQUARE_DISTANCE

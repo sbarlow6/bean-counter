@@ -58,6 +58,9 @@ func run():
 		assert(checked_stack and saw_stream and drone.phase==drone.IDLE)
 		assert(m.jars[slot].get_parent()==m)
 		if slot==1:
+			# A streamed delivery pays once for the entire load.
+			assert(game.sounds.get_child_count()==1)
+			assert(game.sounds.get_child(0).stream.data==game.sounds.coin_clip(200).data)
 			assert(is_equal_approx(planned_height,game.sorted_mounds[0].peak+0.87*m.jar_scale+0.72))
 			assert(shook and game.piles[0].size()==1000)
 			for j in 150: await physics_frame

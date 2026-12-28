@@ -691,6 +691,8 @@ func deposit(group, pouring := false):
 	var earned := delivered.size()/5 - before/5
 	coins += earned
 	if not pouring:
+		sounds.effect("tap" if group.size() == 1 else "pour")
+		sounds.payout(earned)
 		reward(group.size(),earned)
 		refresh()
 	elif pour_ui_delay<=0:
@@ -1396,8 +1398,7 @@ func empty_jar(machine: Machine, k: int):
 		display(group[j],start)
 	machine.contents[k].clear()
 	machine.refresh_jar(k)
-	var hand_held := carrying == machine and machine.taken == k
-	deposit(group, null if hand_held else machine)
+	deposit(group)
 
 var selected_machine: Machine
 var shade_layer := ColorRect.new()
