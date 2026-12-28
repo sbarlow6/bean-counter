@@ -29,6 +29,7 @@ const Machine := preload("res://sorter/machine.gd")
 var machines := []
 var preview_machine: Machine
 var carrying: Machine
+var player_pour: RefCounted
 var sorter_button := Button.new()
 var COUNT: int
 const COLORS := ["ffe3af","eab05c","cf6436","a52420","521126"]
@@ -402,12 +403,17 @@ func update_mound(dt):
 		f[1] += dt
 		var t := minf(1,f[1]/f[2])
 		var pose: Transform3D = f[0]
-		pose.origin = pose.origin.lerp(slots[b.site],t*t)
 		var arc := sin(PI*t)
-		pose.origin.y += arc*0.025
-		pose.basis = pose.basis.rotated(Vector3.RIGHT,arc*0.35)
 		if t >= 1:
-			pose = Transform3D(f[0].basis,slots[b.site])
+			pose = f[4] if f.size()>3 else Transform3D(pose.basis,slots[b.site])
+		elif f.size()>3:
+			pose = pose.interpolate_with(f[4],t*(2-t))
+			pose.origin.y += arc*0.12
+			pose.basis = pose.basis.rotated(f[3],TAU*t)
+		else:
+			pose.origin = pose.origin.lerp(slots[b.site],t*t)
+			pose.origin.y += arc*0.025
+			pose.basis = pose.basis.rotated(Vector3.RIGHT,arc*0.35)
 		display(b,pose)
 		b.proxy.transform = pose
 		if t >= 1: falling.erase(b)
@@ -907,6 +913,7 @@ func _physics_process(dt):
 			loose[b].position = b.position + Vector3.UP*0.25
 		if loose:
 			hint.text += "    ·    %d loose" % loose.size()
+	advance_player_pour(dt)
 	for b in flights.keys():
 		if sorted_mounds[b.get_meta("shade")].advance(self,b,flights[b],dt):
 			flights.erase(b)
@@ -1271,28 +1278,39 @@ func advance_fills():
 func over_source() -> bool:
 	return can_fill() or (pitch<0 and landing().length()<=radii[0] and camera.position.length()<=REACH)
 
-func pour_rejects(receiver: Machine, sender: Machine):
-	var feed: Array = receiver.contents[0]
-	var rejects: Array = sender.contents[2]
-	for j in mini(receiver.capacity-feed.size(),rejects.size()):
-		feed.append(rejects.pop_back())
-	receiver.refresh_jar(0)
-	sender.refresh_jar(2)
+func start_player_pour(pile: int, receiver = null):
+	if player_pour: return
+	var pour = preload("sorter/player_pour.gd").new()
+	if pour.begin(carrying,pile,receiver):
+		player_pour = pour
 
-func return_rejects(sender: Machine):
-	for bean in sender.contents[2]:
-		bean.index = source.size()
-		source.append(bean)
-		classify(bean.index)
-		var key = column_at[holes.find_key(true)]
-		add_top(bean,columns[key][heights[key]])
-	sender.contents[2].clear()
-	sender.refresh_jar(2)
-	layout()
-	refresh()
+func advance_player_pour(dt: float):
+	if player_pour and player_pour.advance(dt):
+		player_pour = null
+		refresh()
+
+func source_peak(count: int) -> float:
+	# Invert the radial layer ordering used by make_pile.
+	var p := slots[clampi(count-1,0,COUNT-1)]
+	return p.y+Vector2(p.x,p.z).length()*0.498/0.86
+
+func restore_source_bean(bean):
+	bean.index = source.size()
+	source.append(bean)
+	classify(bean.index)
+	var key = column_at[holes.find_key(true)]
+	var site: int = columns[key][heights[key]]
+	expose(bean,2)
+	add_top(bean,site,true)
+	var delta: Vector3 = slots[site]-bean.position
+	var axis := Vector3.UP.cross(delta)
+	if axis.length_squared()<0.00001: axis = Vector3.RIGHT
+	# Extend the normal fall with a roll axis and the original packed pose.
+	falling[bean] = [bean.transform,0.0,0.14+delta.length()/6.0,
+		axis.normalized(),Transform3D(bean.get_meta("basis"),slots[site])]
 
 func machine_action() -> bool:
-	if carrying and fills.has(carrying): return true
+	if player_pour or (carrying and fills.has(carrying)): return true
 	if preview_machine:
 		if preview_machine.valid:
 			preview_machine.place()
@@ -1306,17 +1324,17 @@ func machine_action() -> bool:
 		if k==2 and carrying is Optical and beans_in_jar:
 			var receiver := jar_target()
 			if receiver:
-				pour_rejects(receiver[0],carrying)
+				start_player_pour(0,receiver[0])
 				return true
 			var pile: int = carrying.single_color_pile()
 			if pile and zone() == pile:
-				empty_jar(carrying,k)
+				start_player_pour(pile)
 				return true
 			if over_source():
-				return_rejects(carrying)
+				start_player_pour(0)
 				return true
 		elif k>0 and zone()==carrying.destination(k) and beans_in_jar:
-			empty_jar(carrying,k)
+			start_player_pour(carrying.destination(k))
 			return true
 		elif k==0 and beans_in_jar.size()<carrying.capacity and can_fill():
 			fill_jar(carrying)
@@ -1361,8 +1379,9 @@ func machine_hint():
 			var receiver := jar_target()
 			if receiver:
 				var space: int = receiver[0].capacity-receiver[0].contents[0].size()
-				action = "Click to pour %d" % mini(n,space) if space else "Input full"
+				action = "Click to top up input" if space else "Input full"
 		elif aiming_at_rack(): action = "Click to reattach"
+		if player_pour: action = "Pouring"
 		hint.text = "%s   %d / %d    ·    %s" % [carrying.jar_name(k),n,carrying.capacity,action]
 	elif panel_target():
 		hint.text = "Click for optical upgrades and color" if panel_target() is Optical else "Click for sorter upgrades"
@@ -1374,15 +1393,6 @@ func machine_hint():
 			var m: Machine = target[0]
 			var action := "Processing" if i==0 and n else "Click to take"
 			hint.text = "%s %s   ·   %d / %d" % [action,m.jar_name(i),n,m.capacity]
-
-func empty_jar(machine: Machine, k: int):
-	var group := machine.contents[k].duplicate() as Array
-	for j in group.size():
-		var start: Transform3D = machine.jars[k].global_transform * machine.displays[k].get_instance_transform(j)
-		display(group[j],start)
-	machine.contents[k].clear()
-	machine.refresh_jar(k)
-	deposit(group)
 
 var selected_machine: Machine
 var shade_layer := ColorRect.new()
@@ -1430,7 +1440,7 @@ func build_shop():
 	color_choice.item_selected.connect(change_color)
 	reject_choice.item_selected.connect(change_receiver)
 	place(idle_delivery,0,Vector2(24,464),Vector2(452,38),17,panel)
-	idle_delivery.text = "Automatically deliver when idle"
+	idle_delivery.text = "Deliver partial jars after 1 second idle"
 	idle_delivery.toggled.connect(func(enabled: bool):
 		selected_machine.deliver_when_idle = enabled
 	)
@@ -1510,7 +1520,7 @@ func change_pickup(value: float, i: int):
 
 func update_pickup(i: int, percent: int):
 	var count := roundi(selected_machine.capacity*percent/100.0)
-	pickup_labels[i].text = "%s pickup   ·   %d%%   (%d beans)" % ["Output" if i==0 else "Reject",percent,count]
+	pickup_labels[i].text = "%s minimum   ·   %d%%   (%d beans)" % ["Output" if i==0 else "Reject",percent,count]
 	pickup_sliders[i].set_value_no_signal(percent)
 
 func refresh_shop():

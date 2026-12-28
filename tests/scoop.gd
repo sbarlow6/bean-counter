@@ -56,7 +56,21 @@ func run():
 	assert(s.loose.has(loose))
 	m.contents[2].append_array(m.contents[0])
 	m.contents[0].clear()
-	s.return_rejects(m)
+	m.refresh_jar(0)
+	m.dock()
+	m.refresh_jar(2)
+	m.detach(2)
+	s.start_player_pour(0)
+	var checked_rim := false
+	for frame in 360:
+		s.advance_player_pour(1.0/60)
+		if s.player_pour and s.player_pour.sent>0 and m.contents[2]:
+			var rim: Vector3 = m.jars[2].to_global(Vector3(0,0.71,0.46))
+			assert(rim.slide(Vector3.UP).length()<0.001)
+			checked_rim = true
+		s.update_mound(1.0/60)
+	assert(checked_rim and not m.jars[2].top_level)
+	assert(not s.player_pour and m.contents[2].is_empty())
 	assert(s.source.size()==49969)
 	for i in s.source.size():
 		assert(s.source[i].index==i)
