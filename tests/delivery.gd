@@ -63,10 +63,18 @@ func run():
 			assert(game.sounds.get_child(0).stream.data==game.sounds.coin_clip(200).data)
 			assert(is_equal_approx(planned_height,game.sorted_mounds[0].peak+0.87*m.jar_scale+0.72))
 			assert(shook and game.piles[0].size()==1000)
+			var cue = game.flights[game.piles[0][0]].landing
+			assert(cue.spatial and not cue.played)
+			assert(cue.clip == game.sounds.landing_cue(1000).clip)
+			for bean in game.piles[0]:
+				assert(game.flights[bean].landing == cue)
 			for j in 150: await physics_frame
+			assert(cue.played)
 			assert(game.flights.is_empty())
 		else:
 			assert(not shook and receiver.contents[0].size()==100)
+			assert(drone.delivery.landing_cue.played)
+			assert(drone.delivery.landing_cue.clip == game.sounds.landing_cue(100).clip)
 			assert(m.contents[2].size()==30 and receiver.incoming==0)
 			assert(game.visible_beans.size()<=game.COUNT)
 	# Process the received beans through the normal hopper and send the
@@ -79,6 +87,8 @@ func run():
 		receiver.tick(1.0/60)
 		if drone.phase==drone.IDLE: break
 	assert(m.contents[2].is_empty() and receiver.incoming==0)
+	assert(drone.delivery.landing_cue.played)
+	assert(drone.delivery.landing_cue.clip == game.sounds.landing_cue(30).clip)
 	assert(receiver.contents[0].size()+receiver.contents[2].size()==130)
 	receiver.install(false)
 	for j in 1800:
@@ -88,5 +98,7 @@ func run():
 	assert(game.piles[1].size()>40)
 	assert(receiver.rover.delivery.tracks.size()>=game.piles[1].size())
 	assert(game.piles[1].size()+receiver.contents[0].size()+receiver.contents[2].size()==130)
+	# Let the final simulated delivery's flights and sounds finish before shutdown.
+	await create_timer(2.5).timeout
 	print("PASS")
 	quit()

@@ -64,8 +64,14 @@ func run():
 		m.speed_level = level
 		m.contents[0].assign(game.beans)
 		m.refresh_jar(0)
+		var first_voice := m.next_voice
 		for step in 60:
 			m.tick(1.0/60)
+			var delivered: int = m.contents[1].size()+m.contents[2].size()
+			assert(m.next_voice == (first_voice + delivered) % 4)
+		assert(m.voices.size() == 4)
+		for voice in m.voices:
+			assert(voice.playing and voice.max_polyphony == 1)
 		assert(m.contents[1].size()+m.contents[2].size()==Optical.RATES[level])
 		for k in [1,2]:
 			assert(m.displays[k].visible_instance_count==m.contents[k].size())
@@ -96,7 +102,9 @@ func run():
 		m.tick(1.0/60)
 	assert(m.contents[1].size()==1000 and m.falling[1].size()>=44)
 	m.contents[0].append(match_bean)
+	var blocked_voice := m.next_voice
 	m.tick(2.0)
+	assert(m.next_voice == blocked_voice)
 	assert(m.contents[0].size()==1 and m.falling[1].is_empty())
 	m.contents[1].clear()
 	m.refresh_jar(1)

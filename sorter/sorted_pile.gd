@@ -54,6 +54,8 @@ func settle(game, bean):
 		game.conceal(column.pop_back())
 
 func advance(game,bean,f,dt: float) -> bool:
+	if f.age < f.duration and f.age + dt >= f.duration:
+		game.sounds.land(f.landing, origin)
 	f.age += dt
 	var index: int = bean.get_meta("slot")
 	var frame: float = maxf(0,f.age-f.duration)*20

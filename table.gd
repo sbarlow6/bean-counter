@@ -667,8 +667,10 @@ func drop():
 		render_body(b)
 	refresh()
 
-func deposit(group, pouring := false):
+func deposit(group, pouring := false, landing_cue = null):
 	if group.is_empty(): return
+	if landing_cue == null:
+		landing_cue = sounds.landing_cue(group.size())
 	var mound = sorted_mounds[group[0].get_meta("shade")]
 	var pile = piles[group[0].get_meta("shade")]
 	var before := delivered.size()
@@ -683,7 +685,8 @@ func deposit(group, pouring := false):
 	for b in group:
 		var drop: float = b.position.y-mound.pose(b.get_meta("slot"),0).origin.y
 		var duration := sqrt(maxf(0.02,drop)/14.7) if pouring else randf_range(0.24,0.37)
-		flights[b] = {"start":b.transform,"age":0.0,"duration":duration,"arc":14.7*duration*duration if pouring else 6.6}
+		flights[b] = {"start":b.transform,"age":0.0,"duration":duration,
+			"arc":14.7*duration*duration if pouring else 6.6, "landing":landing_cue}
 		for other in loose:
 			if other.position.distance_squared_to(home(b)) < 4.0:
 				wake(other)
@@ -691,7 +694,6 @@ func deposit(group, pouring := false):
 	var earned := delivered.size()/5 - before/5
 	coins += earned
 	if not pouring:
-		sounds.effect("tap" if group.size() == 1 else "pour")
 		sounds.payout(earned)
 		reward(group.size(),earned)
 		refresh()
@@ -878,7 +880,7 @@ func _physics_process(dt):
 		for machine in machines:
 			var before_tick: int = machine.contents[0].size()
 			machine.tick(dt)
-			if machine.contents[0].size() < before_tick:
+			if not machine is Optical and machine.contents[0].size() < before_tick:
 				sounds.machine_effect(machine, "sorter")
 				sounds.machine_effect(machine, "jar")
 		for worker in workers:
@@ -1564,6 +1566,9 @@ func purchase(i: int):
 	if cost < 0 or coins < cost: return
 	coins -= cost
 	if i == 0:
+		if not selected_machine is Optical:
+			var level := selected_machine.speed_level
+			selected_machine.elapsed *= float(Machine.INTERVALS[level+1]) / Machine.INTERVALS[level]
 		selected_machine.speed_level += 1
 	else:
 		selected_machine.install(i == 2)

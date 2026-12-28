@@ -27,6 +27,7 @@ var pour_paths := []
 var stop_angle: float
 var stop_time: float
 var earned: int
+var landing_cue
 
 func _init(owner_drone):
 	drone = owner_drone
@@ -113,6 +114,7 @@ func begin() -> bool:
 	sent = 0
 	stop_time = 0
 	earned = 0
+	landing_cue = game.sounds.landing_cue(limit, true)
 	stage = LIFT
 	time = 0
 	return true
@@ -176,8 +178,6 @@ func tip(t: float, pitch: float):
 func release():
 	var group := []
 	while sent<limit and time*30>=pour_paths[sent].size()-1:
-		if sent == 0:
-			game.sounds.spatial_effect(jar, "tap" if limit == 1 else "pour")
 		var bean = machine.contents[slot].pop_back()
 		var start: Transform3D = jar.global_transform*machine.displays[slot].get_instance_transform(load_count-sent-1)
 		game.display(bean,start)
@@ -192,7 +192,7 @@ func release():
 		sent += 1
 	if group:
 		var before: int = game.coins
-		game.deposit(group,true)
+		game.deposit(group,true,landing_cue)
 		earned += game.coins-before
 		# Batch the bell across frames, before a final deposit stops the simulation.
 		if sent == limit:
@@ -219,6 +219,7 @@ func catch_stream(dt: float):
 			arrivals.append(pose)
 	transit = pending
 	if not arrivals: return
+	game.sounds.land(landing_cue, target)
 	var batch: MultiMesh = receiver.displays[0]
 	var index := batch.visible_instance_count
 	receiver.refresh_jar(0)

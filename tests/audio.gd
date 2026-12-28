@@ -35,16 +35,38 @@ func check_players():
 	root.add_child(effects)
 	effects.payout(1)
 	assert(is_equal_approx(effects.get_child(0).volume_linear, db_to_linear(-10.0) * 0.5))
+	var clips := []
+	for bounds in [[1,1], [2,2], [3,5], [6,20], [21,50], [51,1000]]:
+		var cue := effects.landing_cue(bounds[0])
+		assert(cue.clip == effects.landing_cue(bounds[1]).clip)
+		assert(not clips.has(cue.clip) and cue.clip.get_length() < 0.4)
+		clips.append(cue.clip)
+		var before := effects.get_child_count()
+		effects.land(cue, Vector3.ZERO)
+		effects.land(cue, Vector3.ZERO)
+		assert(effects.get_child_count() == before + 1)
+		assert(effects.get_child(-1) is AudioStreamPlayer)
+	var camera := Camera3D.new()
+	root.add_child(camera)
+	camera.make_current()
 	for i in 2:
 		var machine := Node3D.new()
 		root.add_child(machine)
 		effects.machine_effect(machine, "sorter")
 		effects.machine_effect(machine, "sorter")
 		assert(machine.get_child_count() == 1)
-		var player := machine.get_child(0) as AudioStreamPlayer3D
-		assert(player and player.max_distance == 18.0)
-		assert(player.volume_db == -11.0 and player.max_db == -11.0)
-		assert(player.attenuation_model == AudioStreamPlayer3D.ATTENUATION_INVERSE_SQUARE_DISTANCE)
+		var player := machine.get_child(0) as Effects.SorterPlayer
+		assert(player and player.max_distance == 0.0)
+		assert(player.attenuation_model == AudioStreamPlayer3D.ATTENUATION_DISABLED)
+		var minimum := 81.0 / 289.0
+		for point in [[0, 1.0], [9, 1.0], [12, 0.5625], [15, 0.36], [17, minimum], [50, minimum]]:
+			camera.position = player.global_position + Vector3.RIGHT * point[0]
+			player.update_gain()
+			assert(is_equal_approx(player.volume_linear, db_to_linear(-11.0) * point[1]))
+		effects.spatial_effect(machine, "pour")
+		var jar := machine.get_child(1) as AudioStreamPlayer3D
+		assert(jar.max_distance == 18.0)
+		assert(jar.attenuation_model == AudioStreamPlayer3D.ATTENUATION_INVERSE_SQUARE_DISTANCE)
 	await create_timer(Effects.BELL.get_length() + 0.25).timeout
 	print("Audio tests passed")
 	quit()

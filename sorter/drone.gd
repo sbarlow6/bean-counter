@@ -177,6 +177,9 @@ func drive(dt: float):
 	var distance := flat(position).distance_to(goal)
 	if phase == OUTBOUND and distance <= reach:
 		if not receiver and pile==0:
+			var count: int = machine.contents[slot].size()
+			if count > 0:
+				game.sounds.land(game.sounds.landing_cue(count, true), game.centers[0])
 			game.return_rejects(machine)
 		elif delivery.begin():
 			phase = POUR
