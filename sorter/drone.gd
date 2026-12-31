@@ -19,6 +19,10 @@ var flight
 var speed_level := 0
 var equipped := false
 var cargo
+var wait_after_swap := false
+const REDELIVERY_DELAY := 3.0
+var retry_receiver
+var redelivery_time := 0.0
 var pour
 var speed_factor: float:
 	get: return [0.8,1.0,1.25][speed_level]
@@ -103,6 +107,18 @@ func setup(owner_machine, flying: bool):
 		base = machine.to_global(machine.dock_position())
 	position = base
 
+func delay_redelivery(target):
+	retry_receiver = target
+	redelivery_time = REDELIVERY_DELAY
+
+func can_receive_rejects(target) -> bool:
+	if redelivery_time > 0.000001 and target == retry_receiver: return false
+	var free_slots: int = target.input_capacity - target.contents[0].size()
+	if not target.incoming and not target.away(0) and free_slots * 10 >= target.input_capacity:
+		return true
+	delay_redelivery(target)
+	return false
+
 func select_output(dt: float) -> int:
 	# Only count time at the dock. Returning the missing jar can unblock
 	# the next bean, even if the machine was stopped for the entire trip.
@@ -120,9 +136,10 @@ func select_output(dt: float) -> int:
 		if idle_time<IDLE_DELAY:
 			var percent: int = machine.reject_percent if rejects else machine.output_percent
 			if count*100<machine.capacity*percent: continue
-		if rejects and machine.reject_receiver:
-			var target = machine.reject_receiver
-			if target.incoming or target.away(0) or target.contents[0].size()>=target.input_capacity: continue
+		if rejects and machine.reject_receiver and not can_receive_rejects(machine.reject_receiver):
+			# Only tie up the spare if no other output can ship.
+			if cargo and count >= machine.capacity and best < 0: best = i
+			continue
 		var rank := 3 if i==blocked else (2 if count>=machine.capacity else 1)
 		if rank>priority:
 			best = i
@@ -130,6 +147,9 @@ func select_output(dt: float) -> int:
 	return best
 
 func step(dt: float):
+	# Count from docking, including time spent swapping containers.
+	if redelivery_time > 0.0 and phase != RETURN and phase != LOWER:
+		redelivery_time = maxf(0.0,redelivery_time - dt)
 	if phase == IDLE:
 		if machine.pending_take >= 0: return
 		if equipped and not cargo: create_cargo()
@@ -141,12 +161,16 @@ func step(dt: float):
 		else:
 			if cargo and cargo.contents[1]:
 				# A partial transfer keeps its remainder on the rover.
-				if receiver and (receiver.incoming or receiver.away(0) or receiver.contents[0].size()>=receiver.input_capacity): return
-				if receiver: receiver.incoming += 1
-				retry = 0
-				phase = OUTBOUND
-				return
-			slot = select_output(dt)
+				if not receiver or can_receive_rejects(receiver):
+					if receiver: receiver.incoming += 1
+					retry = 0
+					phase = OUTBOUND
+					return
+				# Re-dock a partial reject load only in its original socket.
+				if receiver != machine.reject_receiver or cargo.contents[1].size() >= machine.capacity: return
+				if machine.away(slot) or machine.contents[slot].size() < machine.capacity: return
+			else:
+				slot = select_output(dt)
 			if slot<0: return
 			if machine.hopper.exits:
 				machine.draining = true
@@ -156,7 +180,8 @@ func step(dt: float):
 			if delivery_pile==0:
 				if machine.reject_receiver:
 					receiver = machine.reject_receiver
-					receiver.incoming += 1
+					wait_after_swap = not can_receive_rejects(receiver)
+					if not wait_after_swap: receiver.incoming += 1
 				elif machine.reject_pile == machine.single_color_pile():
 					delivery_pile = machine.reject_pile
 			retry = 0
@@ -178,13 +203,15 @@ func step(dt: float):
 	if phase == SWAP:
 		if delivery.advance_swap(dt,machine.jars[slot],jar):
 			swap_output()
-			phase = OUTBOUND
+			phase = IDLE if wait_after_swap else OUTBOUND
+			wait_after_swap = false
 			delivery.arms(cargo.jars[1])
 		return
 	if phase == POUR:
 		if delivery.advance(dt):
 			if receiver:
 				receiver.incoming -= 1
+				delay_redelivery(receiver)
 				if not cargo or not cargo.contents[1]: receiver = null
 			phase = RETURN
 			retry = 0
@@ -313,7 +340,8 @@ func drive(dt: float):
 			return
 		elif receiver:
 			receiver.incoming -= 1
-			receiver = null
+			delay_redelivery(receiver)
+			if not cargo: receiver = null
 		phase = RETURN
 		retry = 0
 		return

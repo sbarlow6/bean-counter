@@ -60,8 +60,16 @@ func run():
 			assert(drone.phase==drone.IDLE)
 			m.dock()
 			m.reject_percent = 13
+			# A 100-bean input needs ten open slots before dispatch.
+			receiver.contents[0].resize(91)
+			drone.step(1.0/60)
+			assert(drone.phase==drone.IDLE and receiver.incoming==0 and not m.draining)
+			receiver.contents[0].resize(90)
+			for frame in 179: drone.step(1.0/60)
+			assert(drone.phase==drone.IDLE and receiver.incoming==0)
 			drone.step(1.0/60)
 			assert(drone.slot==2 and receiver.incoming==1)
+			receiver.contents[0].clear()
 			m.contents[0].clear()
 			m.refresh_jar(0)
 			game.restore_source_bean(input)
@@ -227,6 +235,43 @@ func run():
 	assert(processed+m.contents[2].size()+optical.contents[0].size()==1200)
 	for frame in 6: optical.tick(1.0/60)
 	assert(optical.contents[1].size()+optical.contents[2].size()==processed+3)
+	m.dock()
+	game.carrying = null
+	m.reject_receiver = receiver
+	receiver.contents[0].resize(91)
+	drone.equipped = true
+	for remaining in [0,25]:
+		while m.contents[2].size() < m.capacity:
+			var reject = game.source.back()
+			game.take(reject)
+			reject.set_meta("shade",1)
+			m.contents[2].append(reject)
+		m.refresh_jar(2)
+		var full = m.jars[2]
+		for frame in 90: drone.step(1.0/60)
+		assert(drone.phase==drone.IDLE and receiver.incoming==0)
+		assert(drone.cargo.jars[1]==full and drone.cargo.contents[1].size()==m.capacity)
+		assert(not m.away(2) and m.contents[2].size()==remaining)
+		if remaining==0:
+			# Simulate a partial pour and return with 25 rejects.
+			while drone.cargo.contents[1].size()>25:
+				game.restore_source_bean(drone.cargo.contents[1].pop_back())
+			drone.cargo.refresh_jar(1)
+			# Space opens during the cooldown. Swap before the next attempt.
+			receiver.contents[0].resize(90)
+	var next_reject = game.source.back()
+	game.take(next_reject)
+	next_reject.set_meta("shade",1)
+	m.contents[0].append(next_reject)
+	m.refresh_jar(0)
+	receiver.contents[0].resize(91)
+	for frame in 90: m.tick(1.0/60)
+	assert(m.contents[2].size()==26 and drone.phase==drone.IDLE)
+	receiver.contents[0].resize(90)
+	for frame in 90: drone.step(1.0/60)
+	assert(drone.phase==drone.IDLE and receiver.incoming==0)
+	drone.step(1.0/60)
+	assert(drone.phase==drone.OUTBOUND and receiver.incoming==1)
 	# Let the final simulated delivery's flights and sounds finish before shutdown.
 	await create_timer(2.5).timeout
 	print("PASS")
