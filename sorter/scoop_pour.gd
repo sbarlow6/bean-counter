@@ -1,6 +1,7 @@
 extends "pour_playback.gd"
 
 func begin(scoop, sorter) -> bool:
+	full_delivery = true
 	if not prepare(scoop,0,0,sorter): return false
 	heading = sorter.global_basis.orthonormalized()
 	stage = TIP

@@ -25,6 +25,7 @@ func away(i) -> bool:
 func install(air: bool):
 	var drone = preload("res://sorter/drone.gd").new()
 	game.add_child(drone)
+	if air: build_landing_pad()
 	drone.setup(self,air)
 	if air:
 		flyer = drone
@@ -83,6 +84,42 @@ func mesh_part(parent,mesh,pos,color):
 	saved[model] = model.material_override
 	return model
 
+var landing_pad: Vector3
+var scoop_socket: Vector3
+
+func build_landing_pad():
+	var pad := Node3D.new()
+	pad.name = "LandingPad"
+	add_child(pad)
+	pad.position = dock_position()
+	pad.position.y = $Input.position.y-0.69*input_scale-0.07
+	landing_pad = pad.position+Vector3.UP*0.28
+
+	# Run the shared deck along the side, with the scoop behind the aircraft.
+	var width := 1.2*input_scale+0.25
+	var berth := Vector3.FORWARD*(1.05+width/2)
+	scoop_socket = pad.position+berth+Vector3.UP*(0.07+0.69*input_scale)
+	var deck := BoxMesh.new()
+	var inner := 1.85
+	deck.size = Vector3(pad.position.x-inner+maxf(1.125,width/2),0.14,2.1+width)
+	var center := Vector3(inner+deck.size.x/2-pad.position.x,0,-width/2)
+	game.part(pad,deck,center,Color("31444a"))
+	var brace := BoxMesh.new()
+	brace.size = Vector3(pad.position.x-1.0,0.2,0.24)
+	for z in [berth.z, -0.65]:
+		game.part(pad,brace,Vector3(-brace.size.x/2,-0.16,z),Color("31444a"))
+	var ring := TorusMesh.new()
+	ring.outer_radius = width*0.48
+	ring.inner_radius = ring.outer_radius-0.1
+	game.part(pad,ring,berth+Vector3.UP*0.07,Color("63dce1"))
+	var stripe := BoxMesh.new()
+	stripe.size = Vector3(0.15,0.02,1.25)
+	for side in [-1,1]:
+		game.part(pad,stripe,Vector3(side*0.4,0.08,0),Color("63dce1"))
+	var bar := BoxMesh.new()
+	bar.size = Vector3(0.8,0.02,0.15)
+	game.part(pad,bar,Vector3.UP*0.08,Color("63dce1"))
+
 func bind_structure(table):
 	game = table
 	var pad := BoxMesh.new()
@@ -131,6 +168,7 @@ func place():
 		m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	saved.clear()
 	for caption in labels: caption.show()
+	for jar in jars: jar.get_node("Count").show()
 	status.text = "READY"
 
 func make_jar(i: int, jar: Node3D):
@@ -142,6 +180,10 @@ func make_jar(i: int, jar: Node3D):
 	stripe.scale *= Vector3(1.05,1,1.05)
 	stripes.append(stripe)
 	var caption = jar.get_node("Caption")
+	var counter := caption.duplicate() as Label3D
+	counter.name = "Count"
+	counter.hide()
+	jar.add_child(counter)
 	caption.reparent(self)
 	caption.position.y = stripe.position.y
 	caption.position.z = jar.position.z+0.57*jar.scale.x
@@ -157,18 +199,25 @@ func make_jar(i: int, jar: Node3D):
 	displays.append(visual.multimesh)
 	refresh_jar(i)
 
+func refill_threshold() -> int:
+	return floori(input_capacity*0.1)
+
 func new_display(i: int) -> MultiMesh:
 	var batch := MultiMesh.new()
 	batch.transform_format = MultiMesh.TRANSFORM_3D
 	batch.use_colors = true
 	batch.mesh = game.batch.mesh
-	batch.instance_count = limit(i)
+	batch.instance_count = limit(i)+(refill_threshold() if i==0 else 0)
 	batch.visible_instance_count = 0
 	return batch
 
+func refresh_labels(i: int):
+	if labels: labels[i].text = jar_name(i)
+	jars[i].get_node("Count").text = str(contents[i].size())
+
 func refresh_jar(i):
 	var count: int = contents[i].size()
-	labels[i].text = "%s %d" % ["IN" if i==0 else game.NAMES[i-1],count]
+	refresh_labels(i)
 	var batch: MultiMesh = displays[i]
 	if i > 0:
 		if count == 0:
@@ -216,12 +265,23 @@ func refresh_input(recordings: Array):
 		if previous == 0:
 			var variant := input_rng.randi_range(0,recordings.size()-1)
 			fill_variants[0] = recordings[variant]
-			hopper.paths = input_paths(variant)
+			# Extend the last layer's discharge paths for a stalled refill.
+			hopper.paths = input_paths(variant).duplicate()
+			for j in refill_threshold():
+				var path: PackedInt32Array = hopper.paths[input_capacity-refill_threshold()+j].duplicate()
+				path.append(input_capacity+j)
+				hopper.paths.append(path)
 			input_rotation = Basis(Vector3.UP,input_rng.randf()*TAU)
 		var start := deposit_start(previous)
 		input_poses.resize(count)
 		for index in range(start,count):
-			apply_input_deposit(index)
+			if index<input_capacity:
+				apply_input_deposit(index)
+			else:
+				var pose := input_poses[index-refill_threshold()]
+				pose.origin.y += 0.12
+				input_poses[index] = pose
+				if not hopper.moving.has(index): batch.set_instance_transform(index,pose)
 		for j in range(previous,count):
 			batch.set_instance_color(j,Color(game.COLORS[contents[0][j].get_meta("shade")]))
 	batch.visible_instance_count = count
@@ -314,13 +374,21 @@ func waiting_for_output() -> int:
 	var k := route(hopper.next(contents[0]))
 	return k if away(k) or contents[k].size()>=capacity else 0
 
+func advance_rover(dt: float) -> bool:
+	if not rover: return false
+	rover.step(dt)
+	if rover.phase != rover.SWAP: return false
+	if servo: servo.stream_paused = true
+	status.text = "SWAPPING"
+	return true
+
 func tick(dt):
 	if ghost: return
 	hopper.advance(self,dt)
 	for i in drop_times.keys():
 		animate_drop(i,dt)
 	if flyer: flyer.step(dt)
-	if rover: rover.step(dt)
+	if advance_rover(dt): return
 	var interval: float = INTERVALS[speed_level]
 	if away(0) or contents[0].is_empty():
 		if servo: servo.stop()

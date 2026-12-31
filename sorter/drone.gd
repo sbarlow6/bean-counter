@@ -1,6 +1,6 @@
 extends Node3D
 
-enum { IDLE, PICKUP, OUTBOUND, RETURN, LOWER, POUR }
+enum { IDLE, PICKUP, OUTBOUND, RETURN, LOWER, POUR, SWAP, TAKEOFF, STOW, LAND }
 var machine
 var game
 var air: bool
@@ -36,6 +36,7 @@ class DeliveryLoad:
 
 	func refresh_jar(i: int):
 		displays[i].visible_instance_count = contents[i].size()
+		jars[i].get_node("Count").text = str(contents[i].size())
 
 # A separate packing context lets a detached load keep its own visuals
 # while the same socket is already accepting new beans.
@@ -47,14 +48,13 @@ func create_cargo():
 		cargo.input_scale = machine.input_scale
 		cargo.jars = [null]
 		cargo.displays = [null]
-		cargo.labels = [Label3D.new()]
-		cargo.add_child(cargo.labels[0])
 	else:
 		cargo = DeliveryLoad.new()
 	cargo.game = game
 	cargo.jar_scale = machine.input_scale if air else machine.jar_scale
 	var i := 0 if air else 1
 	var jar: Node3D = machine.jars[i].duplicate()
+	jar.get_node("Count").text = "0"
 	add_child(jar)
 	var visual := jar.get_node("Beans") as MultiMeshInstance3D
 	visual.multimesh = machine.new_display(i)
@@ -62,9 +62,8 @@ func create_cargo():
 	cargo.jars[i] = jar
 	cargo.displays[i] = visual.multimesh
 	if air:
-		base += Vector3.UP*(1.68*machine.input_scale)
-		position = base
-		jar.position = Vector3.DOWN*(0.71*machine.input_scale+0.85)
+		jar.reparent(machine,false)
+		jar.position = machine.scoop_socket
 		jar.scale = Vector3.ONE*machine.input_scale
 		flight.machine = cargo
 		pour = preload("scoop_pour.gd").new()
@@ -76,9 +75,7 @@ func create_cargo():
 func swap_output():
 	# Slot 1 holds the rover's spare, irrespective of pickup destination.
 	var spare: Node3D = cargo.jars[1]
-	var full: Node3D = machine.jars[slot]
 	cargo.pile = delivery_pile
-	full.reparent(self)
 	spare.reparent(machine,false)
 	spare.transform = Transform3D(Basis.IDENTITY.scaled(Vector3.ONE*machine.jar_scale),machine.sockets[slot])
 	for key in ["jars","displays","contents"]:
@@ -95,7 +92,7 @@ func setup(owner_machine, flying: bool):
 	mesh.size = Vector3(1.3,0.42,1.3) if air else Vector3(1.2,0.65,1.2)
 	var body = game.part(self,mesh,Vector3.ZERO if air else Vector3.UP*0.33,Color("63dce1" if air else "ffae43"))
 	if air:
-		base = machine.to_global(machine.sockets[0])+Vector3.UP*(0.71*machine.input_scale+0.85)
+		base = machine.to_global(machine.landing_pad)
 		flight = preload("flight.gd").new(self,body)
 	else:
 		delivery = preload("delivery.gd").new(self)
@@ -120,8 +117,7 @@ func select_output(dt: float) -> int:
 		var count: int = machine.contents[i].size()
 		if not count or machine.away(i): continue
 		var rejects: bool = machine.destination(i)==0
-		if count<machine.capacity:
-			if idle_time<IDLE_DELAY: continue
+		if idle_time<IDLE_DELAY:
 			var percent: int = machine.reject_percent if rejects else machine.output_percent
 			if count*100<machine.capacity*percent: continue
 		if rejects and machine.reject_receiver:
@@ -138,7 +134,8 @@ func step(dt: float):
 		if equipped and not cargo: create_cargo()
 		if air:
 			if game.source.is_empty() or machine.away(0) or machine.incoming: return
-			if not cargo and machine.contents[0]: return
+			if machine.contents[0].size() > (machine.refill_threshold() if cargo else 0): return
+			machine.incoming += 1
 			slot = 0
 		else:
 			if cargo and cargo.contents[1]:
@@ -160,33 +157,25 @@ func step(dt: float):
 					delivery_pile = machine.reject_pile
 			retry = 0
 		if air:
-			flight.attach(cargo.jars[0] if cargo else machine.jars[slot])
+			phase = TAKEOFF
+			base = machine.to_global(machine.scoop_socket if cargo else machine.sockets[0])+flight.mount_offset()
+			flight.fly_empty(base)
 		elif cargo:
-			swap_output()
+			machine.jars[slot].reparent(self)
+			delivery.time = 0
+			phase = SWAP
 		else:
 			machine.jars[slot].reparent(self)
-		phase = PICKUP
+		if not air and phase != SWAP: phase = PICKUP
 	var jar: Node3D = cargo.jars[0 if air else 1] if cargo else machine.jars[slot]
 	if air:
-		if phase==POUR:
-			if pour.advance(dt):
-				machine.incoming -= 1
-				phase = IDLE
-				slot = -1
-			else: flight.draw_line()
-		elif phase==LOWER or flight.advance(dt):
-			if cargo:
-				phase = LOWER
-				if machine.incoming or machine.away(0) or machine.input_capacity-machine.contents[0].size()<cargo.contents[0].size(): return
-				if pour.begin(cargo,machine):
-					machine.incoming += 1
-					phase = POUR
-				else:
-					phase = IDLE
-					slot = -1
-			else:
-				jar.top_level = false
-				dock_jar(jar)
+		advance_air(dt,jar)
+		return
+	if phase == SWAP:
+		if delivery.advance_swap(dt,machine.jars[slot],jar):
+			swap_output()
+			phase = OUTBOUND
+			delivery.arms(cargo.jars[1])
 		return
 	if phase == POUR:
 		if delivery.advance(dt):
@@ -211,6 +200,47 @@ func step(dt: float):
 	else:
 		drive(dt)
 	delivery.arms(jar if slot>=0 else null)
+
+func advance_air(dt: float, jar: Node3D):
+	match phase:
+		TAKEOFF:
+			if flight.advance_empty(dt):
+				flight.attach(jar)
+				base = machine.to_global(machine.sockets[0])+flight.mount_offset()
+				if cargo: base.y += 1.68*machine.input_scale
+				phase = PICKUP
+		PICKUP:
+			if not flight.advance(dt): return
+			if not cargo:
+				park_container(jar,machine.sockets[0])
+			elif pour.begin(cargo,machine):
+				phase = POUR
+			else:
+				stow_scoop()
+		POUR:
+			if pour.advance(dt): stow_scoop()
+			else: flight.draw_line()
+		STOW:
+			if flight.advance(dt): park_container(jar,machine.scoop_socket)
+		LAND:
+			if flight.advance_empty(dt): phase = IDLE
+
+func stow_scoop():
+	base = machine.to_global(machine.scoop_socket)+flight.mount_offset()
+	flight.payload = 0
+	flight.stage = flight.HOME
+	phase = STOW
+
+func park_container(jar: Node3D, socket: Vector3):
+	for cable in flight.cables: cable.hide()
+	jar.top_level = false
+	jar.reparent(machine,false)
+	jar.transform = Transform3D(Basis.IDENTITY.scaled(Vector3.ONE*machine.input_scale),socket)
+	machine.incoming -= 1
+	slot = -1
+	base = machine.to_global(machine.landing_pad)
+	flight.fly_empty(base)
+	phase = LAND
 
 func dock_jar(jar: Node3D):
 	jar.reparent(machine,false)

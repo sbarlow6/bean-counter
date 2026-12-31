@@ -59,7 +59,7 @@ func description(i: int) -> String:
 		4,8: return "Increase travel speed from 80% to 100%."
 		5,9: return "Increase travel speed from 100% to 125%."
 		6: return "Leave an empty container at pickup so sorting can continue."
-	return "Carry a dedicated scoop and pour directly into the input."
+	return "At 10% input or less, fetch a full scoop and pour it into the input."
 
 func _gui_input(event):
 	if not event is InputEventMouse: return

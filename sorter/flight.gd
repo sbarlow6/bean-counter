@@ -35,6 +35,21 @@ func _init(owner_drone, model):
 		cable.hide()
 		cables.append(cable)
 
+var waypoints: Array[Vector3] = []
+
+func mount_offset() -> Vector3:
+	return Vector3.UP*(0.71*size+0.85)
+
+func fly_empty(goal: Vector3):
+	var clearance := maxf(goal.y,drone.position.y)+0.35
+	waypoints = [Vector3(drone.position.x,clearance,drone.position.z),
+		Vector3(goal.x,clearance,goal.z),goal]
+
+func advance_empty(dt: float) -> bool:
+	drone.position = drone.position.move_toward(waypoints[0],dt*5*drone.speed_factor)
+	if drone.position==waypoints[0]: waypoints.pop_front()
+	return waypoints.is_empty()
+
 func attach(bucket: Node3D):
 	jar = bucket
 	if jar.get_parent()!=drone: jar.reparent(drone)

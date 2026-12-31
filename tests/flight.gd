@@ -21,7 +21,12 @@ func run():
 		m.position = Vector3(6,0,10)
 		m.rotation.y = 1.2
 		m.place()
+		assert(not m.has_node("LandingPad"))
 		m.install(true)
+		assert(m.get_node("LandingPad").is_visible_in_tree())
+		assert(m.landing_pad.slide(Vector3.UP)==m.dock_position())
+		assert(m.scoop_socket.x==m.landing_pad.x and m.scoop_socket.z<m.landing_pad.z)
+		assert(is_equal_approx(m.scoop_socket.y,m.sockets[0].y))
 		var drone = m.flyer
 		var jar = m.jars[0]
 		var stages := {}
@@ -45,8 +50,9 @@ func run():
 					assert(jar.position.y>job.bucket_pose(0).origin.y)
 			var stage = drone.flight.stage
 			stages[stage] = true
-			if not m.away(0): break
+			if drone.phase==drone.IDLE: break
 			await physics_frame
+		assert(drone.position==m.to_global(m.landing_pad))
 		assert(pulled and stages.size()==9 and not m.away(0))
 		print("Returned ",m.contents[0].size()," of ",mini(count,m.input_capacity))
 		assert(m.contents[0].size()>0 and m.contents[0].size()<=m.input_capacity)

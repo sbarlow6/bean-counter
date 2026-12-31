@@ -66,8 +66,7 @@ func refresh_jar(i):
 		stripes[i].material_override.albedo_color = Color(game.COLORS[destination(i)-1])
 	var beans: Array = contents[i]
 	var batch: MultiMesh = displays[i]
-	labels[i].text = "%s %d" % [jar_name(i),beans.size()]
-	labels[i].font_size = 27
+	refresh_labels(i)
 	if i > 0:
 		if beans.is_empty():
 			fill_level[i] = -1
@@ -144,7 +143,7 @@ func tick(dt):
 		for index in falling[k].keys():
 			animate_bucket_bean(k,index,falling[k][index]+dt)
 	if flyer: flyer.step(dt)
-	if rover: rover.step(dt)
+	if advance_rover(dt): return
 	var interval := 1.0 / float(rates[speed_level])
 	var feed: Array = contents[0]
 	if displays[0].visible_instance_count+hopper.exits.size()!=feed.size(): refresh_jar(0)

@@ -34,11 +34,13 @@ func run():
 		for i in n: m.animate_bucket_bean(slot,i,20.0)
 		if slot==2:
 			m.reject_receiver = receiver
-			# Empty input alone cannot override the minimum.
+			m.deliver_when_idle = false
 			m.reject_percent = 14
 			drone.step(1.2)
 			assert(drone.phase==drone.IDLE and receiver.incoming==0)
-			m.reject_percent = 13
+			m.deliver_when_idle = true
+			assert(drone.select_output(0.9)==-1)
+			assert(drone.select_output(0.11)==2)
 			var input = game.source.back()
 			game.take(input)
 			input.set_meta("shade",m.target)
@@ -56,9 +58,10 @@ func run():
 			m.detach(1)
 			drone.step(0.5)
 			assert(drone.phase==drone.IDLE)
-			drone.step(0.51)
-			assert(drone.slot==2 and receiver.incoming==1)
 			m.dock()
+			m.reject_percent = 13
+			drone.step(1.0/60)
+			assert(drone.slot==2 and receiver.incoming==1)
 			m.contents[0].clear()
 			m.refresh_jar(0)
 			game.restore_source_bean(input)
@@ -122,12 +125,14 @@ func run():
 	assert(drone.delivery.landing_cue.clip == game.sounds.landing_cue(30).clip)
 	assert(receiver.contents[0].size()+receiver.contents[2].size()==130)
 	receiver.install(false)
-	# A runnable standard sorter now fills the jar before dispatching.
+	receiver.output_percent = 60
+	receiver.deliver_when_idle = false
+	# Pick up exactly at the configured threshold with input still waiting.
 	for j in 5400:
 		receiver.tick(1.0/60)
 		if receiver.rover.phase==drone.IDLE and game.piles[1]: break
 	assert(receiver.rover.phase==drone.IDLE)
-	assert(game.piles[1].size()==100)
+	assert(game.piles[1].size()==60)
 	assert(receiver.rover.delivery.tracks.size()>=game.piles[1].size())
 	assert(game.piles[1].size()+receiver.contents[0].size()+receiver.contents[2].size()==130)
 	m.reject_receiver = null

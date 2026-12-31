@@ -26,6 +26,7 @@ func run():
 		for i in 110:
 			await physics_frame
 		print(mode," count ",job.caught.size()," peak ",job.peak," spilled ",job.spilled," emitted ",job.emitted," remaining ",s.source.size())
+		assert(m.labels[0].text=="Input" and m.jars[0].get_node("Count").text==str(job.caught.size()))
 		assert(job.peak<=250 and job.grains.is_empty())
 		assert(job.caught.size()>0 and job.caught.size()<m.input_capacity)
 		var before=m.contents[0].duplicate()

@@ -26,6 +26,7 @@ var stop_angle: float
 var stop_time: float
 var earned: int
 var landing_cue
+var full_delivery := false
 
 func prepare(sender, index: int, pile: int, destination) -> bool:
 	machine = sender
@@ -39,7 +40,7 @@ func prepare(sender, index: int, pile: int, destination) -> bool:
 	limit = load_count
 	if receiver:
 		if receiver.away(0): return false
-		limit = mini(limit,receiver.input_capacity-receiver.contents[0].size())
+		if not full_delivery: limit = mini(limit,receiver.input_capacity-receiver.contents[0].size())
 		target = receiver.to_global(receiver.sockets[0])+Vector3.UP*0.72*receiver.input_scale
 	elif to_source:
 		target = game.centers[0]+Vector3.UP*game.source_peak(game.source.size()+limit)
@@ -214,7 +215,7 @@ func catch_stream(dt: float):
 		index += 1
 
 func advance_tip() -> bool:
-	if receiver:
+	if receiver and not full_delivery:
 		# The running belt frees slots after pickup. Reserve one per airborne
 		# bean, since those aren't in the receiver's contents yet.
 		var free: int = receiver.input_capacity-receiver.contents[0].size()-transit.size()

@@ -6,8 +6,8 @@ func _initialize():
 func run():
 	for tier in 3:
 		var game = load("res://table.tscn").instantiate()
-		game.minimum_beans = 4000
-		game.maximum_beans = 4000
+		game.minimum_beans = 6000
+		game.maximum_beans = 6000
 		root.add_child(game)
 		game.set_physics_process(false)
 		game.coins = 5000
@@ -63,12 +63,14 @@ func run():
 		game.pitch = -0.4
 		game.set_down()
 		assert(game.grounded.has(original))
+		assert(original.get_node("Count").text=="1" and m.labels[k].text==m.jar_name(k))
 		m.detach(0)
 		game.carrying = m
 		game.camera.position = m.to_global(m.sockets[k])+Vector3.BACK*5
 		game.camera.look_at(m.to_global(m.sockets[k]))
 		game.machine_action()
 		assert(m.jars[k]==top and m.jars[0]==original and m.away(0))
+		assert(original.get_node("Count").text=="1" and top.get_node("Count").text=="0")
 		game.camera.position = original.position+Vector3.BACK*4
 		game.camera.look_at(original.position)
 		game.machine_action()
@@ -87,24 +89,81 @@ func run():
 			m.contents[1].append(bean)
 		m.refresh_jar(1)
 		var full = m.jars[1]
-		m.rover.step(0.016)
+		m.incoming += 1 # Hold the flyer until the rover test finishes.
+		m.elapsed = 0.01
+		m.tick(0.016)
+		assert(m.rover.phase==m.rover.SWAP and m.away(1))
+		var spare = m.rover.cargo.jars[1]
+		var start = full.position
+		var empty_start = spare.position
+		for frame in 23: m.tick(1.0/60)
+		assert(is_equal_approx(m.elapsed,0.01))
+		assert(full.position!=start and spare.position!=empty_start)
+		assert(full.position.distance_to(spare.position)>m.jar_scale)
+		for frame in 25: m.tick(1.0/60)
+		assert(m.rover.phase==m.rover.OUTBOUND and m.jars[1]==spare)
+		assert(m.elapsed==0.0) # Empty input resets the timer once sorting resumes.
+		assert(spare.position.is_equal_approx(m.sockets[1]))
 		assert(m.jars[1]!=full and not m.away(1) and m.contents[1].is_empty())
+		assert(full.get_node("Count").text==str(m.capacity) and m.jars[1].get_node("Count").text=="0")
 		for frame in 3500:
 			m.rover.step(1.0/60)
 			if m.rover.phase==0: break
 		assert(m.rover.phase==0 and m.rover.cargo.contents[1].is_empty())
+		assert(full.get_node("Count").text=="0")
 		assert(m.rover.position.distance_to(m.to_global(m.dock_position()))<0.05)
 		assert(game.piles[0].size()==m.capacity)
+		m.incoming -= 1
 		var count = game.source.size()
+		for i in m.refill_threshold()+1:
+			var bean = game.source.back()
+			game.take(bean)
+			m.contents[0].append(bean)
+		m.refresh_jar(0)
+		m.flyer.step(1.0/60)
+		assert(m.flyer.phase==0 and m.flyer.position==m.to_global(m.landing_pad))
+		var scoop = m.flyer.cargo.jars[0]
+		assert(scoop.get_parent()==m and scoop.position==m.scoop_socket)
+		m.hopper.release(m,1.0)
+		m.hopper.deliver(m.contents[0])
+		m.refresh_jar(0)
+		count -= 1
 		for frame in 2500:
 			m.flyer.step(1.0/60)
 			game.advance_fills()
+			assert(m.labels[0].text=="Input")
+			assert(original.get_node("Count").text==str(m.contents[0].size()))
+			assert(m.flyer.cargo.jars[0].get_node("Count").text==str(m.flyer.cargo.contents[0].size()))
 			assert(not m.away(0) and m.jars[0]==original)
 			if m.flyer.phase==0: break
 		assert(m.flyer.phase==0 and m.incoming==0 and m.contents[0].size()>0)
 		assert(m.contents[0].size()+game.source.size()==count)
-		print("Tier ",tier," delivered ",m.contents[0].size())
+		assert(m.flyer.position==m.to_global(m.landing_pad))
+		assert(scoop.get_parent()==m and scoop.position==m.scoop_socket)
+		assert(m.flyer.cargo.contents[0].is_empty())
+		# Exercise all overflow paths even if the drag only caught a partial load.
+		while m.contents[0].size()<m.input_capacity+m.refill_threshold():
+			var bean = game.source.back()
+			game.take(bean)
+			m.contents[0].append(bean)
+		m.refresh_jar(0)
+		for i in m.refill_threshold()+1:
+			m.hopper.release(m,1.0)
+			m.hopper.deliver(m.contents[0])
+			m.hopper.advance(m,0.2)
+		assert(m.displays[0].visible_instance_count==m.input_capacity-1)
+		# Reuse the rover after it has poured from its detached cargo.
+		for i in m.capacity:
+			var bean = game.source.back()
+			game.take(bean)
+			bean.set_meta("shade",0)
+			m.contents[1].append(bean)
+		m.refresh_jar(1)
+		for frame in 50: m.rover.step(1.0/60)
+		assert(m.rover.phase==m.rover.OUTBOUND and m.jars[1]==full)
+		assert(full.position.is_equal_approx(m.sockets[1]))
+		assert(m.rover.cargo.jars[1]==spare and m.rover.cargo.contents[1].size()==m.capacity)
+		print("Tier ",tier," passed")
 		game.queue_free()
 		await process_frame
 	quit()
-

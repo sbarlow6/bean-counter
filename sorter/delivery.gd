@@ -47,6 +47,49 @@ func arms(bucket: Node3D):
 		rod(i+3,elbow.lerp(joint,0.53),joint)
 		rod(i+4,joint-side*0.09*size,joint+side*0.1)
 
+# Retract to equal radii, then mirror the approach after the half-turn.
+func advance_swap(dt: float, full: Node3D, spare: Node3D) -> bool:
+	time += dt
+	var t := minf(time / 0.8,1.0)
+	# The previous pour can leave playback's machine pointing at detached cargo.
+	var sorter: Node3D = drone.machine
+	var socket := drone.to_local(sorter.to_global(sorter.sockets[drone.slot]))
+	var mount_pos := Vector3.UP*(0.65+0.69*size)
+	var reach := socket.slide(Vector3.UP)
+	var axis := reach.normalized()
+	var direction := axis.rotated(Vector3.UP,PI*smoothstep(0.3,0.7,t))
+	var progress := minf(t,1.0-t)
+	var pull := smoothstep(0.06,0.3,progress)
+	var lift := smoothstep(0,0.12,progress)
+	var radius := 0.75*size
+	var pivot := mount_pos+Vector3.UP*0.42*size
+	var near_pos := mount_pos.lerp(pivot-axis*radius,lift)
+	var far_pos := socket.lerp(reach+pivot,lift).lerp(pivot+axis*radius,pull)
+	if t<0.3:
+		full.position = far_pos
+		spare.position = near_pos
+	elif t>0.7:
+		full.position = near_pos
+		spare.position = far_pos
+	else:
+		full.position = pivot+direction*radius
+		spare.position = pivot-direction*radius
+
+	var hub := pivot-Vector3.UP*0.82*size
+	rod(0,Vector3.UP*0.4,hub)
+	rod(1,hub-Vector3.UP*0.12,hub+Vector3.UP*0.12)
+	for j in 2:
+		var i := 2+5*j
+		var center := full.position if j==0 else spare.position
+		var tip_pos := center-Vector3.UP*0.68*size
+		var side := direction.cross(Vector3.UP)*0.52*size
+		rod(i,hub,hub.lerp(tip_pos,0.56))
+		rod(i+1,hub.lerp(tip_pos,0.53),tip_pos)
+		rod(i+2,tip_pos-side,tip_pos+side)
+		rod(i+3,tip_pos-side,center-side)
+		rod(i+4,tip_pos+side,center+side)
+	return t>=1.0
+
 func begin() -> bool:
 	if drone.cargo:
 		if not prepare(drone.cargo,1,drone.delivery_pile,drone.receiver): return false
