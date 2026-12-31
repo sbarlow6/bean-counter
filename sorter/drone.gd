@@ -29,7 +29,8 @@ func setup(owner_machine, flying: bool):
 		flight = preload("flight.gd").new(self,body)
 	else:
 		delivery = preload("delivery.gd").new(self)
-		grid.region = Rect2i(-29,-29,59,59)
+		var limit: int = game.WALK_LIMIT
+		grid.region = Rect2i(-limit,-limit,2*limit+1,2*limit+1)
 		grid.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_ONLY_IF_NO_OBSTACLES
 		grid.update()
 		base = choose_dock()
@@ -42,7 +43,7 @@ func choose_dock() -> Vector3:
 	var obstacles := traffic()
 	for angle in [0.85,-0.85,0.0,1.5,-1.5]:
 		var point: Vector3 = machine.to_global(Vector3.BACK.rotated(Vector3.UP,angle)*3.6+Vector3.BACK*machine.spine_end)
-		var space := 29.0-maxf(absf(point.x),absf(point.z))
+		var space: float = game.WALK_LIMIT-maxf(absf(point.x),absf(point.z))
 		for i in 6:
 			space = minf(space,point.distance_to(game.centers[i])-game.radii[i]-1.0)
 		for obstacle in obstacles:

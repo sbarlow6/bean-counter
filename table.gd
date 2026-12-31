@@ -40,6 +40,11 @@ const COLORS := ["ffe3af","eab05c","cf6436","a52420","521126"]
 const NAMES := ["Cream","Honey","Copper","Ruby","Burgundy"]
 const SIZE := 0.2
 const REACH := 7.0
+const HALF_EDGE := 61.0
+const WALL_CENTER := HALF_EDGE + 0.5
+const WALK_LIMIT := int(HALF_EDGE - 1.5)
+const WALK_EXTENT := Vector3(WALK_LIMIT,0,WALK_LIMIT)
+const DROP_EXTENT := Vector3(1,0,1) * (HALF_EDGE - 2.5)
 var sorted_mounds := []
 var piles := [[],[],[],[],[]]
 var signs := []
@@ -155,8 +160,8 @@ func _ready():
 	sun.light_energy = 0.58
 	box(Vector3(0,-0.5,0),Vector3(150,1,150),true)
 	for side in [-1,1]:
-		box(Vector3(31*side,1,0),Vector3(1,2,62),true)
-		box(Vector3(0,1,31*side),Vector3(62,2,1),true)
+		box(Vector3(WALL_CENTER*side,1,0),Vector3(1,2,2*WALL_CENTER),true)
+		box(Vector3(0,1,WALL_CENTER*side),Vector3(2*WALL_CENTER,2,1),true)
 	make_pile()
 	rings.append(make_ring(0))
 	for i in 5:
@@ -653,7 +658,7 @@ func drop():
 
 	sounds.effect("tap" if group.size() == 1 else "pour")
 	# Misses are a separate pool. Only the player can recover these beans.
-	var target := landing().clamp(Vector3(-28,0,-28),Vector3(28,0,28))
+	var target := landing().clamp(-DROP_EXTENT,DROP_EXTENT)
 	for i in group.size():
 		var b = group[i]
 		var spread := camera.basis.x*(i-(group.size()-1)*0.5)*1.08*SIZE
@@ -906,7 +911,7 @@ func _physics_process(dt):
 		if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 			var move := Vector3(float(Input.is_physical_key_pressed(KEY_D))-float(Input.is_physical_key_pressed(KEY_A)),0,float(Input.is_physical_key_pressed(KEY_S))-float(Input.is_physical_key_pressed(KEY_W)))
 			player += move.normalized().rotated(Vector3.UP,yaw)*dt*10
-			player = player.clamp(Vector3(-29,0,-29),Vector3(29,0,29))
+			player = player.clamp(-WALK_EXTENT,WALK_EXTENT)
 			for machine in machines:
 				var local: Vector3 = machine.to_local(player)
 				var spine := Vector3(0,0,clampf(local.z,machine.spine_start,machine.spine_end))
@@ -1212,7 +1217,7 @@ func update_preview():
 	preview_machine.rotation.y = yaw
 	var ok := true
 	for point in preview_machine.footprint():
-		if maxf(absf(point.x),absf(point.z))>=26: ok = false
+		if maxf(absf(point.x),absf(point.z)) >= HALF_EDGE - 4.5: ok = false
 		for i in 6:
 			if point.distance_to(centers[i])<radii[i]+3.4: ok = false
 		for m in machines:
