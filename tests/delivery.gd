@@ -169,6 +169,9 @@ func run():
 		receiver.refresh_jar(4)
 		receiver.animate_drop(4,1.0)
 	receiver.detach(4)
+	if receiver.pending_take >= 0:
+		receiver.tick(receiver.remaining_time())
+	assert(receiver.taken==4 and receiver.hopper.exits.is_empty())
 	game.carrying = receiver
 	game.player = game.centers[4]
 	game.update_view()

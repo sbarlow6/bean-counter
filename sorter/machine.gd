@@ -326,11 +326,9 @@ func animate_drop(i: int, dt: float):
 
 func detach(i):
 	if taken!=-1: return
-	if i==0 and hopper.exits:
-		# Return any beans still in transit to the removable input.
-		hopper.reset()
-		displays[0].visible_instance_count = 0
-		refresh_jar(0)
+	if hopper.exits and not away(i):
+		pending_take = i
+		return
 	taken = i
 	var jar = jars[i]
 	jar.reparent(game.camera,false)
@@ -382,14 +380,35 @@ func advance_rover(dt: float) -> bool:
 	status.text = "SWAPPING"
 	return true
 
+var pending_take := -1
+var draining := false
+
+func sort_interval() -> float:
+	return INTERVALS[speed_level]
+
+func remaining_time() -> float:
+	return maxf(0.0,hopper.exits.size()*sort_interval()-elapsed)
+
 func tick(dt):
+	advance_sort(dt)
+	if hopper.exits.is_empty():
+		if draining or pending_take >= 0:
+			hopper.pipeline = 1
+			elapsed = 0.0
+		draining = false
+		if pending_take >= 0:
+			var slot := pending_take
+			pending_take = -1
+			detach(slot)
+
+func advance_sort(dt):
 	if ghost: return
 	hopper.advance(self,dt)
 	for i in drop_times.keys():
 		animate_drop(i,dt)
 	if flyer: flyer.step(dt)
 	if advance_rover(dt): return
-	var interval: float = INTERVALS[speed_level]
+	var interval := sort_interval()
 	if away(0) or contents[0].is_empty():
 		if servo: servo.stop()
 		chute_delta = 0.0
@@ -399,7 +418,7 @@ func tick(dt):
 	if displays[0].visible_instance_count+hopper.exits.size()!=contents[0].size(): refresh_jar(0)
 	var b = hopper.next(contents[0])
 	var k := route(b)
-	if away(k) or contents[k].size()>=CAPACITY:
+	if not hopper.exits and (away(k) or contents[k].size()>=capacity):
 		if servo: servo.stream_paused = true
 		status.text = "WAIT: "+game.NAMES[k-1]
 		return

@@ -78,8 +78,16 @@ func run():
 			for bean in m.contents[k]:
 				assert(m.route(bean)==k)
 		assert(m.falling[2].size()>1)
+		var queued := m.hopper.exits.size()
+		var feed_count: int = m.contents[0].size()
 		m.detach(2)
+		m.tick(m.remaining_time())
+		assert(m.taken==2 and m.hopper.exits.is_empty())
+		assert(m.contents[0].size()==feed_count-queued)
 		var before: int = m.contents[2].size()
+		var still_falling: Dictionary = m.falling[2].duplicate()
+		still_falling.erase(before-1)
+		still_falling.erase(before-2)
 		for j in 98:
 			receiver.contents[0].append(match_bean)
 		receiver.refresh_jar(0)
@@ -105,7 +113,7 @@ func run():
 		assert(not game.player_pour and receiver.incoming==0 and receiver.contents[0].size()==100)
 		game.carrying = null
 		assert(m.contents[2].size()==before-2)
-		assert(m.falling[2].size()==before-2)
+		assert(m.falling[2]==still_falling)
 		receiver.contents[0].clear()
 		receiver.refresh_jar(0)
 		m.contents[0].clear()

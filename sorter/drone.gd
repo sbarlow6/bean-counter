@@ -123,7 +123,7 @@ func select_output(dt: float) -> int:
 		if rejects and machine.reject_receiver:
 			var target = machine.reject_receiver
 			if target.incoming or target.away(0) or target.contents[0].size()>=target.input_capacity: continue
-		var rank := 3 if i==blocked else (2 if count==machine.capacity else 1)
+		var rank := 3 if i==blocked else (2 if count>=machine.capacity else 1)
 		if rank>priority:
 			best = i
 			priority = rank
@@ -131,6 +131,7 @@ func select_output(dt: float) -> int:
 
 func step(dt: float):
 	if phase == IDLE:
+		if machine.pending_take >= 0: return
 		if equipped and not cargo: create_cargo()
 		if air:
 			if game.source.is_empty() or machine.away(0) or machine.incoming: return
@@ -147,6 +148,9 @@ func step(dt: float):
 				return
 			slot = select_output(dt)
 			if slot<0: return
+			if machine.hopper.exits:
+				machine.draining = true
+				return
 			idle_time = 0.0
 			delivery_pile = machine.destination(slot)
 			if delivery_pile==0:

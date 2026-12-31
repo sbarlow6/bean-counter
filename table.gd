@@ -35,6 +35,9 @@ const Machine := preload("res://sorter/machine.gd")
 var machines := []
 var preview_machine: Machine
 var carrying: Machine
+var grabbing: Machine
+var grab_duration := 0.0
+var grab_bar := ProgressBar.new()
 var player_pour: RefCounted
 var sorter_button := Button.new()
 var COUNT: int
@@ -720,6 +723,7 @@ func deposit(group, pouring := false, landing_cue = null):
 		finish()
 
 func _unhandled_input(event):
+	if grabbing and not event is InputEventMouseMotion: return
 	if selected_machine:
 		if event is InputEventKey and event.pressed and event.physical_keycode == KEY_ESCAPE:
 			if upgrades.visible: upgrades.back()
@@ -908,11 +912,19 @@ func _physics_process(dt):
 				sounds.machine_effect(machine, "jar")
 		for worker in workers:
 			step_worker(worker,dt)
-		if jumps_used:
+		if grabbing:
+			grab_bar.value = 1.0-grabbing.remaining_time()/grab_duration
+			if grabbing.pending_take < 0:
+				carrying = grabbing
+				grabbing = null
+				grab_bar.hide()
+				update_view()
+				refresh()
+		if jumps_used and not grabbing:
 			advance_jump(dt)
 			if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 				update_view()
-		if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		if not grabbing and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 			var move := Vector3(float(Input.is_physical_key_pressed(KEY_D))-float(Input.is_physical_key_pressed(KEY_A)),0,float(Input.is_physical_key_pressed(KEY_S))-float(Input.is_physical_key_pressed(KEY_W)))
 			player += move.normalized().rotated(Vector3.UP,yaw)*dt*10
 			player = player.clamp(-WALK_EXTENT,WALK_EXTENT)
@@ -1096,6 +1108,16 @@ func build_ui():
 	progress.max_value = COUNT
 	progress.add_theme_stylebox_override("background",style("23443e"))
 	progress.add_theme_stylebox_override("fill",style("ffcf73"))
+	place(grab_bar,Control.PRESET_CENTER,Vector2(-140,80),Vector2(280,14),12)
+	grab_bar.show_percentage = false
+	grab_bar.max_value = 1.0
+	grab_bar.step = 0.0
+	grab_bar.add_theme_stylebox_override("background",style("23443e"))
+	grab_bar.add_theme_stylebox_override("fill",style("ffcf73"))
+	var caption := Label.new()
+	caption.text = "Grabbing"
+	place(caption,Control.PRESET_CENTER_TOP,Vector2(-140,-36),Vector2(280,32),22,grab_bar)
+	grab_bar.hide()
 	place(hint,Control.PRESET_CENTER_BOTTOM,Vector2(-450,-159),Vector2(900,40),20)
 	place(upgrade,Control.PRESET_CENTER_BOTTOM,Vector2(-461,-91),Vector2(230,70),18)
 	place(hire,Control.PRESET_CENTER_BOTTOM,Vector2(-17,-91),Vector2(270,70),18)
@@ -1491,13 +1513,25 @@ func machine_action() -> bool:
 	var m: Machine = target[0]
 	var i: int = target[1]
 	pan.hide()
-	m.detach(i)
-	carrying = m
-	update_view()
-	refresh()
+	begin_grab(m,i)
 	return true
 
+func begin_grab(m: Machine, i: int):
+	m.detach(i)
+	if m.pending_take >= 0:
+		grabbing = m
+		grab_duration = m.remaining_time()
+		grab_bar.value = 0
+		grab_bar.show()
+	else:
+		carrying = m
+	update_view()
+	refresh()
+
 func machine_hint():
+	if grabbing:
+		hint.text = ""
+		return
 	if preview_machine:
 		update_preview()
 		hint.text = "Click to place the sorter" if preview_machine.valid else "Leave room for the sorter and its drone dock"

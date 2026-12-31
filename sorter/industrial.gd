@@ -72,7 +72,7 @@ func update_stream(state: String, interval: float, feed: Array):
 		if not model.visible: continue
 		var bean = feed[-1-j]
 		var k := route(bean)
-		var index := mini(contents[k].size()+upcoming[k],capacity-1)
+		var index := output_track(contents[k].size()+upcoming[k])
 		upcoming[k] += 1
 		var t := clampf(1.0-(j+1-elapsed/interval)/hopper.spans[j],0,1)
 		var level: int = speed_level if fill_level[k]<0 else fill_level[k]

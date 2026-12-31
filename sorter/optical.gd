@@ -53,6 +53,11 @@ func build(table):
 		stream.append(bean)
 	prepare_preview()
 
+func new_display(i: int) -> MultiMesh:
+	var batch := super.new_display(i)
+	if i > 0: batch.instance_count += belt_slots
+	return batch
+
 func refresh_jar(i):
 	if i == reject_slot:
 		var previous := matching_pile
@@ -104,14 +109,21 @@ func run_pose(k: int, index: int, level: int, frame: float) -> Transform3D:
 		pose.basis = Basis.FLIP_X*pose.basis*Basis.FLIP_Y
 	return pose
 
+func output_track(index: int) -> int:
+	# Reuse the last layer of the recording for the small overflow.
+	return index if index < capacity else index-belt_slots
+
 func animate_bucket_bean(k: int, index: int, age: float):
 	# Keep one packing per bucket through speed upgrades. Each later bean
 	# was simulated against the earlier beans in that same recording.
 	if fill_level[k]<0: fill_level[k] = speed_level
 	var level: int = fill_level[k]
-	var frame := RUNS.playback_frame(level,index,age)
-	var pose := run_pose(k,index,level,frame)
-	if frame < RUNS.tracks[level][index].size()-1:
+	var track := output_track(index)
+	var frame := RUNS.playback_frame(level,track,age)
+	var pose := run_pose(k,track,level,frame)
+	if index >= capacity:
+		pose.origin.y += 0.12*smoothstep(0.0,0.2,age)
+	if frame < RUNS.tracks[level][track].size()-1:
 		falling[k][index] = age
 	else:
 		falling[k].erase(index)
@@ -136,7 +148,20 @@ func play_handoff():
 	game.sounds.play_optical_voice(voices[next_voice])
 	next_voice = (next_voice + 1) % MAX_VOICES
 
-func tick(dt):
+func sort_interval() -> float:
+	return 1.0 / float(rates[speed_level])
+
+func admit(span: float) -> bool:
+	if draining or pending_take >= 0: return false
+	var count: int = displays[0].visible_instance_count
+	var bean = contents[0][hopper.paths[count-1][0]]
+	if blocked(route(bean)):
+		draining = not hopper.exits.is_empty()
+		return false
+	hopper.release(self,span)
+	return true
+
+func advance_sort(dt):
 	if ghost: return
 	hopper.advance(self,dt)
 	for k in range(1,contents.size()):
@@ -144,7 +169,7 @@ func tick(dt):
 			animate_bucket_bean(k,index,falling[k][index]+dt)
 	if flyer: flyer.step(dt)
 	if advance_rover(dt): return
-	var interval := 1.0 / float(rates[speed_level])
+	var interval := sort_interval()
 	var feed: Array = contents[0]
 	if displays[0].visible_instance_count+hopper.exits.size()!=feed.size(): refresh_jar(0)
 	if away(0) or feed.is_empty():
@@ -152,18 +177,19 @@ func tick(dt):
 	else:
 		elapsed += dt
 		while feed:
-			var k := route(hopper.next(feed))
-			if blocked(k):
+			# Only check availability at admission. Every released bean must land.
+			while hopper.exits.size()<mini(hopper.pipeline,feed.size()):
+				if not admit(hopper.exits.size()+1): break
+			if not hopper.exits:
 				elapsed = minf(elapsed,interval)
 				break
-			# Ramp up belt occupancy without delaying the first delivery.
-			while hopper.exits.size()<mini(hopper.pipeline,feed.size()):
-				hopper.release(self,hopper.exits.size()+1)
 			if elapsed>=interval*0.5 and hopper.pipeline<belt_slots and hopper.exits.size()==hopper.pipeline and hopper.exits.size()<feed.size():
-				hopper.release(self,hopper.pipeline+0.5)
+				admit(hopper.pipeline+0.5)
+			var k := route(feed.back())
 			if elapsed+0.000001<interval: break
 			elapsed = maxf(0,elapsed-interval)
 			contents[k].append(hopper.deliver(feed))
+			if contents[k].size() >= capacity: draining = true
 			play_handoff()
 			if feed: hopper.pipeline = mini(belt_slots,hopper.pipeline+1)
 			refresh_jar(k)
@@ -188,7 +214,7 @@ func update_stream(state: String, interval: float, feed: Array):
 		var bean = feed[-1-j]
 		var t := clampf(1.0-(j+1-elapsed/interval)/hopper.spans[j],0,1)
 		var k := route(bean)
-		var index := mini(upcoming[k],capacity-1)
+		var index := output_track(upcoming[k])
 		upcoming[k] += 1
 		var level: int = speed_level if fill_level[k]<0 else fill_level[k]
 		var belt_frames: int = RUNS.BELT_FRAMES[level]
