@@ -18,7 +18,9 @@ var scooping := false
 var stroke
 @export_group("Arduino sorter")
 @export_range(0,10000,1) var sorter_price := 100
-@export var speed_prices := Vector3i(25, 50, 100)
+@export var speed_prices := Vector2i(25, 50)
+@export var drone_speed_prices := Vector2i(50,100)
+@export var equipment_price := 150
 @export_range(0,10000,1) var delivery_price := 150
 @export_range(0,10000,1) var input_price := 100
 @export_group("Optical sorter")
@@ -720,7 +722,8 @@ func deposit(group, pouring := false, landing_cue = null):
 func _unhandled_input(event):
 	if selected_machine:
 		if event is InputEventKey and event.pressed and event.physical_keycode == KEY_ESCAPE:
-			close_shop()
+			if upgrades.visible: upgrades.back()
+			else: close_shop()
 		return
 	if finished:
 		return
@@ -742,6 +745,7 @@ func _unhandled_input(event):
 			KEY_G: buy_grab()
 			KEY_H: buy_worker()
 			KEY_R: restart()
+			KEY_Q: set_down()
 	if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 		if event is InputEventMouseButton and event.pressed:
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -1223,7 +1227,84 @@ func update_preview():
 		for m in machines:
 			for other in m.footprint():
 				if point.distance_to(other)<9: ok = false
+			if point.distance_to(m.to_global(m.dock_position()))<5: ok = false
+		for jar in grounded:
+			if point.distance_to(jar.position.slide(Vector3.UP))<4.2: ok = false
+	var pad := preview_machine.to_global(preview_machine.dock_position())
+	if maxf(absf(pad.x),absf(pad.z))>HALF_EDGE-2.5: ok = false
+	for i in 6:
+		if pad.distance_to(centers[i])<radii[i]+2.4: ok = false
+	for jar in grounded:
+		if pad.distance_to(jar.position.slide(Vector3.UP))<3.5: ok = false
+	for m in machines:
+		if pad.distance_to(m.to_global(m.dock_position()))<4.5: ok = false
+		for point in m.footprint():
+			if pad.distance_to(point)<5: ok = false
 	preview_machine.set_valid(ok)
+
+var grounded := {}
+
+func ground_target() -> Array:
+	var best := 10.0
+	var result := []
+	for jar in grounded:
+		var p := camera.to_local(jar.global_position)
+		if p.z>=0 or -p.z>=best: continue
+		if Vector2(p.x,maxf(0,absf(p.y)-0.32*jar.scale.x)).length()<0.54*jar.scale.x:
+			best = -p.z
+			result = grounded[jar]
+	return result
+
+func clear_ground(point: Vector3, radius: float) -> bool:
+	if maxf(absf(point.x),absf(point.z))>HALF_EDGE-radius: return false
+	if player.distance_to(point)<radius+0.45: return false
+	for i in 6:
+		if point.distance_to(centers[i])<radii[i]+radius: return false
+	for jar in grounded:
+		if point.distance_to(jar.position.slide(Vector3.UP))<radius+0.56*jar.scale.x: return false
+	for m in machines:
+		if point.distance_to(m.to_global(m.dock_position()))<radius+2: return false
+		if m.rover and point.distance_to(m.rover.position)<radius+1.4: return false
+		for center in m.footprint():
+			if point.distance_to(center)<radius+2.9: return false
+	return true
+
+func set_down():
+	if not carrying or player_pour or fills.has(carrying): return
+	var i := carrying.taken
+	var size := carrying.input_scale if i==0 else carrying.jar_scale
+	var point := landing()
+	if not clear_ground(point,0.56*size): return
+	var jar: Node3D = carrying.jars[i]
+	jar.reparent(self,false)
+	jar.transform = Transform3D(Basis.IDENTITY.scaled(Vector3.ONE*size),point+Vector3.UP*0.69*size)
+	grounded[jar] = [carrying,i]
+	carrying.taken = -1
+	carrying = null
+	refresh()
+
+func empty_socket() -> int:
+	var best := INF
+	var result := -1
+	for i in carrying.jars.size():
+		if i!=carrying.taken and not grounded.has(carrying.jars[i]): continue
+		var p := camera.to_local(carrying.to_global(carrying.sockets[i]))
+		var miss := Vector2(p.x,p.y).length()
+		if p.z>=0 or -p.z>10 or miss>0.8*(carrying.input_scale if i==0 else carrying.jar_scale): continue
+		if miss/-p.z<best:
+			best = miss/-p.z
+			result = i
+	if result<0 and aiming_at_rack(): return carrying.taken
+	return result
+
+func fits_socket(from: int, to: int) -> bool:
+	var beans_in_jar: Array = carrying.contents[from]
+	if beans_in_jar.size()>carrying.limit(to): return false
+	if to==0 or carrying.destination(to)==0: return true
+	for bean in beans_in_jar:
+		if bean.get_meta("shade")+1!=carrying.destination(to): return false
+	return true
+
 
 func jar_target() -> Array:
 	var best := INF
@@ -1380,10 +1461,25 @@ func machine_action() -> bool:
 		elif k==0 and beans_in_jar.size()<carrying.input_capacity and can_fill():
 			fill_jar(carrying)
 			return true
-		if aiming_at_rack():
-			carrying.dock()
+		var socket := empty_socket()
+		if socket>=0:
+			if socket==k:
+				carrying.dock()
+			elif fits_socket(k,socket) and fits_socket(socket,k):
+				grounded[carrying.jars[socket]] = [carrying,k]
+				carrying.exchange_shell(socket)
+			else: return true
 			carrying = null
 			refresh()
+		return true
+	var placed_jar := ground_target()
+	if placed_jar and hands_free():
+		carrying = placed_jar[0]
+		grounded.erase(carrying.jars[placed_jar[1]])
+		pan.hide()
+		carrying.detach(placed_jar[1])
+		update_view()
+		refresh()
 		return true
 	var selected := panel_target()
 	if selected:
@@ -1394,7 +1490,6 @@ func machine_action() -> bool:
 	if not hands_free(): return true
 	var m: Machine = target[0]
 	var i: int = target[1]
-	if i==0 and m.contents[0]: return true
 	pan.hide()
 	m.detach(i)
 	carrying = m
@@ -1405,7 +1500,7 @@ func machine_action() -> bool:
 func machine_hint():
 	if preview_machine:
 		update_preview()
-		hint.text = "Click to place the sorter" if preview_machine.valid else "Move the preview away from piles, walls and other sorters"
+		hint.text = "Click to place the sorter" if preview_machine.valid else "Leave room for the sorter and its drone dock"
 	elif carrying:
 		var k := carrying.taken
 		var n: int = carrying.contents[k].size()
@@ -1421,9 +1516,17 @@ func machine_hint():
 			if receiver:
 				var space: int = receiver[0].input_capacity-receiver[0].contents[0].size()
 				action = "Click to top up input" if space else "Input full"
-		elif aiming_at_rack(): action = "Click to reattach"
+		var socket := empty_socket()
+		if socket>=0:
+			action = "Click to attach to "+carrying.jar_name(socket)
+			if not fits_socket(k,socket) or not fits_socket(socket,k): action = "Incompatible contents"
+		if not player_pour and not fills.has(carrying):
+			action += "   ·   Q to set down" if clear_ground(landing(),0.56*(carrying.input_scale if k==0 else carrying.jar_scale)) else "   ·   Need clear ground for Q"
 		if player_pour: action = "Pouring"
 		hint.text = "%s   %d / %d    ·    %s" % [carrying.jar_name(k),n,carrying.limit(k),action]
+	elif hands_free() and ground_target():
+		var placed_jar := ground_target()
+		hint.text = "Click to pick up container   ·   %d beans" % placed_jar[0].contents[placed_jar[1]].size()
 	elif panel_target():
 		hint.text = "Click for upgrades and color settings" if panel_target() is Optical else "Click for sorter upgrades"
 	elif hands_free():
@@ -1432,13 +1535,12 @@ func machine_hint():
 			var i: int = target[1]
 			var n: int = target[0].contents[i].size()
 			var m: Machine = target[0]
-			var action := "Processing" if i==0 and n else "Click to take"
-			hint.text = "%s %s   ·   %d / %d" % [action,m.jar_name(i),n,m.limit(i)]
+			hint.text = "Click to take %s   ·   %d / %d" % [m.jar_name(i),n,m.limit(i)]
 
 var selected_machine: Machine
 var shade_layer := ColorRect.new()
 var shop_title := Label.new()
-var shop_buttons := [Button.new(),Button.new(),Button.new()]
+var upgrades := preload("sorter/upgrades.gd").new()
 var pickup_sliders := [HSlider.new(),HSlider.new()]
 var pickup_labels := [Label.new(),Label.new()]
 var gate_choices := [OptionButton.new(),OptionButton.new(),OptionButton.new()]
@@ -1464,31 +1566,37 @@ func build_shop():
 	place(panel,Control.PRESET_CENTER,Vector2(-250,-290),Vector2(500,580),18,shade_layer)
 	panel.add_theme_stylebox_override("panel",style("12362f"))
 	place(shop_title,0,Vector2(16,12),Vector2(468,84),22,panel)
-	for i in 3:
-		place(shop_buttons[i],0,Vector2(24,100+42*i),Vector2(452,38),18,panel)
-		shop_buttons[i].pressed.connect(purchase.bind(i))
+	var button := Button.new()
+	place(button,0,Vector2(24,100),Vector2(452,46),18,panel)
+	button.text = "Upgrades"
+	button.pressed.connect(func():
+		shop_panel.hide()
+		upgrades.show()
+		upgrades.queue_redraw()
+	)
+	upgrades.setup(self)
 	for i in 2:
 		var slider: HSlider = pickup_sliders[i]
-		place(pickup_labels[i],0,Vector2(24,230+64*i),Vector2(452,30),17,panel)
-		place(slider,0,Vector2(24,260+64*i),Vector2(452,26),16,panel)
+		place(pickup_labels[i],0,Vector2(24,150+64*i),Vector2(452,30),17,panel)
+		place(slider,0,Vector2(24,180+64*i),Vector2(452,26),16,panel)
 		slider.min_value = 1
 		slider.max_value = 100
 		slider.step = 1
 		slider.value_changed.connect(change_pickup.bind(i))
-	place(reject_choice,0,Vector2(24,366),Vector2(452,40),17,panel)
+	place(reject_choice,0,Vector2(24,286),Vector2(452,40),17,panel)
 	for i in gate_choices.size():
 		var choice: OptionButton = gate_choices[i]
-		place(choice,0,Vector2(24+152*i,416),Vector2(148,40),16,panel)
+		place(choice,0,Vector2(24+152*i,336),Vector2(148,40),16,panel)
 		choice.fit_to_longest_item = false
 		for color in NAMES:
 			choice.add_item("%d · %s" % [i+1,color])
 		choice.item_selected.connect(change_gate.bind(i))
-	place(color_choice,0,Vector2(24,416),Vector2(452,40),17,panel)
+	place(color_choice,0,Vector2(24,336),Vector2(452,40),17,panel)
 	for color in NAMES:
 		color_choice.add_item("Output color · "+color)
 	color_choice.item_selected.connect(change_color)
 	reject_choice.item_selected.connect(change_receiver)
-	place(idle_delivery,0,Vector2(24,464),Vector2(452,38),17,panel)
+	place(idle_delivery,0,Vector2(24,384),Vector2(452,38),17,panel)
 	idle_delivery.text = "Deliver partial jars after 1 second idle"
 	idle_delivery.toggled.connect(func(enabled: bool):
 		selected_machine.deliver_when_idle = enabled
@@ -1501,7 +1609,9 @@ func build_shop():
 func open_shop(machine: Machine):
 
 	selected_machine = machine
-	var height := 574 if machine is Optical else 408
+	shop_panel.show()
+	upgrades.hide()
+	var height := 494 if machine is Optical else 328
 	idle_delivery.position.y = height-110
 	idle_delivery.set_pressed_no_signal(machine.deliver_when_idle)
 	shop_panel.custom_minimum_size.y = height
@@ -1526,7 +1636,7 @@ func close_shop():
 
 func prices() -> Array:
 	var m := selected_machine
-	return [speed_prices[m.speed_level] if m.speed_level < (2 if m is Optical else 3) else -1,
+	return [speed_prices[m.speed_level] if m.speed_level < 2 else -1,
 		-1 if m.rover else delivery_price, -1 if m.flyer else input_price]
 
 func refresh_receivers(machine: Optical):
@@ -1586,7 +1696,6 @@ func refresh_shop():
 	var level := m.speed_level
 	var kind := "Industrial" if m is Industrial else "Optical" if optical else "Arduino"
 	var speed := "%s s per bean" % Machine.INTERVALS[level]
-	var next := "%s s per bean" % Machine.INTERVALS[mini(level+1,3)]
 	update_pickup(0,m.output_percent)
 	for control in [pickup_labels[1],pickup_sliders[1],reject_choice,color_choice]:
 		control.visible = optical
@@ -1602,7 +1711,6 @@ func refresh_shop():
 				choice.set_item_disabled(shade,shade in m.targets and shade!=m.targets[i])
 	if optical:
 		speed = "%d beans/sec" % m.rates[level]
-		next = "%d beans/sec" % m.rates[mini(level+1,2)]
 		update_pickup(1,m.reject_percent)
 		color_choice.select(m.target)
 		color_choice.disabled = not m.contents[1].is_empty()
@@ -1610,17 +1718,25 @@ func refresh_shop():
 		if color_choice.disabled:
 			color_choice.text += "  ·  Empty output to change"
 	shop_title.text = "%s sorter #%d     ·     %d coins\n%s" % [kind,machines.find(m)+1,coins,speed]
-	var names := ["Speed → "+next,"Output delivery drone","Input drone"]
-	var costs := prices()
-	for i in 3:
-		var cost: int = costs[i]
-		shop_buttons[i].disabled = cost < 0 or coins < cost
-		var caption := "Max" if i == 0 else "Installed"
-		if cost >= 0: caption = "%d coins" % cost
-		shop_buttons[i].text = names[i]+"    /    "+caption
+	upgrades.queue_redraw()
 
 func purchase(i: int):
 	if not selected_machine or finished: return
+	if i >= 3:
+		var drone = selected_machine.rover if i < 6 else selected_machine.flyer
+		if not drone: return
+		var branch := (i-3)%3
+		var price: int = equipment_price if branch==2 else drone_speed_prices[branch]
+		if coins < price: return
+		if branch==2:
+			if drone.equipped: return
+			drone.equipped = true
+		else:
+			if drone.speed_level != branch: return
+			drone.speed_level += 1
+		coins -= price
+		refresh()
+		return
 	var cost: int = prices()[i]
 	if cost < 0 or coins < cost: return
 	coins -= cost

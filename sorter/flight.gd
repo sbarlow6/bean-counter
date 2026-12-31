@@ -37,7 +37,7 @@ func _init(owner_drone, model):
 
 func attach(bucket: Node3D):
 	jar = bucket
-	jar.reparent(drone)
+	if jar.get_parent()!=drone: jar.reparent(drone)
 	jar.top_level = true
 	length = drone.position.distance_to(jar.position)
 	velocity = Vector3.ZERO
@@ -69,7 +69,7 @@ func choose_site():
 
 func steer(goal: Vector3, dt: float):
 	var delta := goal-drone.position
-	var speed := 11.0-2.5*payload
+	var speed: float = (11.0-2.5*payload)*drone.speed_factor
 	var desired := (delta*4.0).limit_length(speed)
 	desired.y = clampf(desired.y,-7,7-2.5*payload)
 	var accel := ((desired-velocity)*6.0).limit_length(23-7*payload)
@@ -187,7 +187,7 @@ func advance(dt: float) -> bool:
 			if settled and drone.position.distance_to(base)<0.025 and jar.position.distance_to(base-Vector3.UP*short)<0.025:
 				drone.position = base
 				body.rotation = Vector3.ZERO
-				for cable in cables: cable.hide()
+				for cable in cables: cable.visible = drone.cargo!=null
 				return true
 	steer(goal,dt)
 	if stage == CUT:

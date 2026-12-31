@@ -48,7 +48,9 @@ func arms(bucket: Node3D):
 		rod(i+4,joint-side*0.09*size,joint+side*0.1)
 
 func begin() -> bool:
-	if not prepare(drone.machine,drone.slot,drone.delivery_pile,drone.receiver): return false
+	if drone.cargo:
+		if not prepare(drone.cargo,1,drone.delivery_pile,drone.receiver): return false
+	elif not prepare(drone.machine,drone.slot,drone.delivery_pile,drone.receiver): return false
 	var direction := (target-drone.position).slide(Vector3.UP).normalized()
 	heading = Basis(Vector3.UP,atan2(direction.x,direction.z))
 	height = maxf(mount.origin.y+0.32,target.y+0.87*size+0.72)

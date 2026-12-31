@@ -35,7 +35,7 @@ func run():
 						bottom = minf(bottom,p.y)
 	print("Wall excess ",excess," bottom ",bottom," tracks ",tracks)
 	assert(excess <= 0 and bottom >= -0.6075)
-	for level in 4:
+	for level in 3:
 		machine.speed_level = level
 		for i in 100:
 			machine.contents[0].append(game.beans[0])

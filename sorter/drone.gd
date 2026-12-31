@@ -16,6 +16,76 @@ var path := PackedVector2Array()
 var retry := 0.0
 var delivery
 var flight
+var speed_level := 0
+var equipped := false
+var cargo
+var pour
+var speed_factor: float:
+	get: return [0.8,1.0,1.25][speed_level]
+
+class DeliveryLoad:
+	var game
+	var jar_scale: float
+	var jars := [null,null]
+	var contents := [[],[]]
+	var displays := [null,null]
+	var pile: int
+
+	func destination(_slot: int) -> int:
+		return pile
+
+	func refresh_jar(i: int):
+		displays[i].visible_instance_count = contents[i].size()
+
+# A separate packing context lets a detached load keep its own visuals
+# while the same socket is already accepting new beans.
+func create_cargo():
+	if air:
+		# Reuse this sorter's input packing and scoop geometry.
+		cargo = machine.get_script().new()
+		add_child(cargo)
+		cargo.input_scale = machine.input_scale
+		cargo.jars = [null]
+		cargo.displays = [null]
+		cargo.labels = [Label3D.new()]
+		cargo.add_child(cargo.labels[0])
+	else:
+		cargo = DeliveryLoad.new()
+	cargo.game = game
+	cargo.jar_scale = machine.input_scale if air else machine.jar_scale
+	var i := 0 if air else 1
+	var jar: Node3D = machine.jars[i].duplicate()
+	add_child(jar)
+	var visual := jar.get_node("Beans") as MultiMeshInstance3D
+	visual.multimesh = machine.new_display(i)
+	jar.basis = Basis.IDENTITY
+	cargo.jars[i] = jar
+	cargo.displays[i] = visual.multimesh
+	if air:
+		base += Vector3.UP*(1.68*machine.input_scale)
+		position = base
+		jar.position = Vector3.DOWN*(0.71*machine.input_scale+0.85)
+		jar.scale = Vector3.ONE*machine.input_scale
+		flight.machine = cargo
+		pour = preload("scoop_pour.gd").new()
+	else:
+		jar.position = Vector3.UP*(0.65+0.69*machine.jar_scale)
+		jar.scale = Vector3.ONE*machine.jar_scale
+		delivery.arms(jar)
+
+func swap_output():
+	# Slot 1 holds the rover's spare, irrespective of pickup destination.
+	var spare: Node3D = cargo.jars[1]
+	var full: Node3D = machine.jars[slot]
+	cargo.pile = delivery_pile
+	full.reparent(self)
+	spare.reparent(machine,false)
+	spare.transform = Transform3D(Basis.IDENTITY.scaled(Vector3.ONE*machine.jar_scale),machine.sockets[slot])
+	for key in ["jars","displays","contents"]:
+		var temp = machine[key][slot]
+		machine[key][slot] = cargo[key][1]
+		cargo[key][1] = temp
+	machine.refresh_jar(slot)
 
 func setup(owner_machine, flying: bool):
 	machine = owner_machine
@@ -33,26 +103,8 @@ func setup(owner_machine, flying: bool):
 		grid.region = Rect2i(-limit,-limit,2*limit+1,2*limit+1)
 		grid.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_ONLY_IF_NO_OBSTACLES
 		grid.update()
-		base = choose_dock()
+		base = machine.to_global(machine.dock_position())
 	position = base
-
-func choose_dock() -> Vector3:
-	# Leave the space in front of the status board clear when possible.
-	var best := machine.to_global(Vector3(0,0,3.6+machine.spine_end)) as Vector3
-	var clearance := -INF
-	var obstacles := traffic()
-	for angle in [0.85,-0.85,0.0,1.5,-1.5]:
-		var point: Vector3 = machine.to_global(Vector3.BACK.rotated(Vector3.UP,angle)*3.6+Vector3.BACK*machine.spine_end)
-		var space: float = game.WALK_LIMIT-maxf(absf(point.x),absf(point.z))
-		for i in 6:
-			space = minf(space,point.distance_to(game.centers[i])-game.radii[i]-1.0)
-		for obstacle in obstacles:
-			space = minf(space,flat(point).distance_to(obstacle[0])-obstacle[1])
-		if space > clearance:
-			clearance = space
-			best = point
-		if space >= 0.5: break
-	return best
 
 func select_output(dt: float) -> int:
 	# Only count time at the dock. Returning the missing jar can unblock
@@ -83,10 +135,19 @@ func select_output(dt: float) -> int:
 
 func step(dt: float):
 	if phase == IDLE:
+		if equipped and not cargo: create_cargo()
 		if air:
-			if machine.incoming or game.source.is_empty() or machine.contents[0] or machine.away(0): return
+			if game.source.is_empty() or machine.away(0) or machine.incoming: return
+			if not cargo and machine.contents[0]: return
 			slot = 0
 		else:
+			if cargo and cargo.contents[1]:
+				# A partial transfer keeps its remainder on the rover.
+				if receiver and (receiver.incoming or receiver.away(0) or receiver.contents[0].size()>=receiver.input_capacity): return
+				if receiver: receiver.incoming += 1
+				retry = 0
+				phase = OUTBOUND
+				return
 			slot = select_output(dt)
 			if slot<0: return
 			idle_time = 0.0
@@ -99,21 +160,39 @@ func step(dt: float):
 					delivery_pile = machine.reject_pile
 			retry = 0
 		if air:
-			flight.attach(machine.jars[slot])
+			flight.attach(cargo.jars[0] if cargo else machine.jars[slot])
+		elif cargo:
+			swap_output()
 		else:
 			machine.jars[slot].reparent(self)
 		phase = PICKUP
-	var jar: Node3D = machine.jars[slot]
+	var jar: Node3D = cargo.jars[0 if air else 1] if cargo else machine.jars[slot]
 	if air:
-		if flight.advance(dt):
-			jar.top_level = false
-			dock_jar(jar)
+		if phase==POUR:
+			if pour.advance(dt):
+				machine.incoming -= 1
+				phase = IDLE
+				slot = -1
+			else: flight.draw_line()
+		elif phase==LOWER or flight.advance(dt):
+			if cargo:
+				phase = LOWER
+				if machine.incoming or machine.away(0) or machine.input_capacity-machine.contents[0].size()<cargo.contents[0].size(): return
+				if pour.begin(cargo,machine):
+					machine.incoming += 1
+					phase = POUR
+				else:
+					phase = IDLE
+					slot = -1
+			else:
+				jar.top_level = false
+				dock_jar(jar)
 		return
 	if phase == POUR:
 		if delivery.advance(dt):
 			if receiver:
 				receiver.incoming -= 1
-				receiver = null
+				if not cargo or not cargo.contents[1]: receiver = null
 			phase = RETURN
 			retry = 0
 	elif phase == PICKUP:
@@ -121,6 +200,10 @@ func step(dt: float):
 		jar.position = jar.position.move_toward(mount,dt*6)
 		if jar.position == mount: phase = OUTBOUND
 	elif phase == LOWER:
+		if cargo:
+			phase = IDLE
+			if not cargo.contents[1]: slot = -1
+			return
 		var socket: Vector3 = machine.to_global(machine.sockets[slot])
 		jar.global_position = jar.global_position.move_toward(socket,dt*6)
 		if jar.global_position.is_equal_approx(socket):
@@ -165,6 +248,8 @@ func route(goal: Vector2, obstacles: Array):
 	for m in game.machines:
 		for point in m.footprint():
 			block_disk(flat(point),3.35)
+	for jar in game.grounded:
+		block_disk(flat(jar.position),1.1+0.56*jar.scale.x)
 	for i in 6:
 		block_disk(flat(game.centers[i]),game.radii[i]+0.55)
 	for obstacle in obstacles:
@@ -199,25 +284,19 @@ func drive(dt: float):
 		retry = 0
 		return
 	if phase == RETURN and distance < 0.05:
+		position = base
 		phase = LOWER
 		return
 	var obstacles := traffic()
 	retry -= dt
 	if retry <= 0:
-		if phase == RETURN:
-			for obstacle in obstacles:
-				if goal.distance_to(obstacle[0]) < obstacle[1]:
-					base = choose_dock()
-					goal = flat(base)
-					distance = flat(position).distance_to(goal)
-					break
 		route(goal,obstacles)
 	var dest := goal
 	if phase != RETURN or distance > 1.6:
 		if path.is_empty(): return
 		dest = path[0]
 	var here := flat(position)
-	var next := here.move_toward(dest,dt*6)
+	var next := here.move_toward(dest,dt*6*speed_factor)
 	for obstacle in obstacles:
 		var center: Vector2 = obstacle[0]
 		if next.distance_to(center) < minf(obstacle[1],here.distance_to(center)):

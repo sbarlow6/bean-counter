@@ -109,7 +109,7 @@ func run():
 			assert(game.visible_beans.size()<=game.COUNT)
 	# Process the received beans through the normal hopper and send the
 	# resulting standard jar back out while a second transfer tops it up.
-	receiver.speed_level = 3
+	receiver.speed_level = 2
 	for j in 2400: receiver.tick(1.0/60)
 	assert(receiver.contents[2].size()==40)
 	m.reject_percent = 3

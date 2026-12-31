@@ -52,7 +52,7 @@ func prepare(sender, index: int, pile: int, destination) -> bool:
 	if limit<=0: return false
 	mount = jar.transform
 	tracks = []
-	var key := load_count+(1000 if size>1 else 0)
+	var key := mini(load_count,1000)+(1000 if size>1 else 0)
 	for k in DATA.runs:
 		if (k>1000)!=(size>1): continue
 		if k>=key and (tracks.is_empty() or DATA.runs[k].size()<tracks.size()):

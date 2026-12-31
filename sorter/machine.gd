@@ -8,11 +8,14 @@ var input_rng := RandomNumberGenerator.new()
 var input_poses: Array[Transform3D] = []
 var hopper := preload("hopper.gd").new()
 var drop_times := {}
-const INTERVALS := [3.0, 2.0, 1.5, 1.0]
+const INTERVALS := [3.0, 2.0, 1.0]
 var output_percent := 30
 var deliver_when_idle := true
 var incoming := 0
 var speed_level := 0
+func dock_position() -> Vector3:
+	return Vector3(3.85,0,spine_end+1.6)
+
 var rover: Node3D
 var flyer: Node3D
 
@@ -82,6 +85,13 @@ func mesh_part(parent,mesh,pos,color):
 
 func bind_structure(table):
 	game = table
+	var pad := BoxMesh.new()
+	pad.size = Vector3(3,0.08,3)
+	mesh_part(self,pad,dock_position(),"31444a")
+	var rail := BoxMesh.new()
+	rail.size = Vector3(0.13,0.12,2.9)
+	for side in [-1,1]:
+		mesh_part(self,rail,dock_position()+Vector3.RIGHT*side*1.39,"ffae43")
 	status = $Status
 	panel_bounds = $Panel.transform * $Panel.get_aabb()
 	for model in find_children("*","MeshInstance3D",true,false):
@@ -126,21 +136,35 @@ func place():
 func make_jar(i: int, jar: Node3D):
 	sockets.append(jar.position)
 	jars.append(jar)
-	stripes.append(jar.get_node("Stripe"))
+	var stripe := jar.get_node("Stripe") as MeshInstance3D
+	stripe.reparent(self)
+	stripe.position.y = jar.position.y-0.56*jar.scale.x
+	stripe.scale *= Vector3(1.05,1,1.05)
+	stripes.append(stripe)
 	var caption = jar.get_node("Caption")
+	caption.reparent(self)
+	caption.position.y = stripe.position.y
+	caption.position.z = jar.position.z+0.57*jar.scale.x
+	var plate := BoxMesh.new()
+	plate.size = Vector3(0.94,0.21,0.055)*jar.scale.x
+	mesh_part(self,plate,caption.position+Vector3.FORWARD*0.04*jar.scale.x,"192e35")
 	caption.hide()
 	labels.append(caption)
 	var visual := MultiMeshInstance3D.new()
+	visual.multimesh = new_display(i)
+	visual.name = "Beans"
+	jar.add_child(visual)
+	displays.append(visual.multimesh)
+	refresh_jar(i)
+
+func new_display(i: int) -> MultiMesh:
 	var batch := MultiMesh.new()
 	batch.transform_format = MultiMesh.TRANSFORM_3D
 	batch.use_colors = true
 	batch.mesh = game.batch.mesh
 	batch.instance_count = limit(i)
 	batch.visible_instance_count = 0
-	visual.multimesh = batch
-	jar.add_child(visual)
-	displays.append(batch)
-	refresh_jar(i)
+	return batch
 
 func refresh_jar(i):
 	var count: int = contents[i].size()
@@ -151,9 +175,16 @@ func refresh_jar(i):
 			drop_times.erase(i)
 			fill_variants.erase(i)
 		elif count > batch.visible_instance_count:
-			if count == 1:
+			if batch.visible_instance_count==0:
 				fill_variants[i] = JAR_FILLS.fills.pick_random()
-			batch.set_instance_color(count-1,Color(game.COLORS[i-1]))
+			for j in range(batch.visible_instance_count,count):
+				batch.set_instance_color(j,Color(game.COLORS[i-1]))
+				if j<count-1:
+					var tracks: Dictionary = fill_variants[i][j]
+					for index in tracks:
+						var pose: Transform3D = tracks[index].back()
+						pose.basis = pose.basis.scaled(Vector3.ONE*JAR_FILLS.BEAN_SCALE)
+						batch.set_instance_transform(index,pose)
 			drop_times[i] = 0.0
 			animate_drop(i,0.0)
 		batch.visible_instance_count = count
@@ -234,7 +265,12 @@ func animate_drop(i: int, dt: float):
 		drop_times[i] = time
 
 func detach(i):
-	if taken!=-1 or (i==0 and contents[0]): return
+	if taken!=-1: return
+	if i==0 and hopper.exits:
+		# Return any beans still in transit to the removable input.
+		hopper.reset()
+		displays[0].visible_instance_count = 0
+		refresh_jar(0)
 	taken = i
 	var jar = jars[i]
 	jar.reparent(game.camera,false)
@@ -323,3 +359,29 @@ func tick(dt):
 		refresh_jar(0)
 		refresh_jar(k)
 		transit.hide()
+
+# Keep the role and packing data at the socket. The displaced shell
+# remains on the ground until the player picks it up.
+func exchange_shell(other: int):
+	var i := taken
+	var displaced: Node3D = jars[other]
+	var held: Node3D = jars[i]
+	var held_batch := held.get_node("Beans") as MultiMeshInstance3D
+	var ground_batch := displaced.get_node("Beans") as MultiMeshInstance3D
+	held_batch.multimesh = displays[other]
+	ground_batch.multimesh = displays[i]
+	jars[i] = displaced
+	jars[other] = held
+	# Reset both recordings before changing roles, even for equal loads.
+	var load_beans: Array = contents[i]
+	var ground_beans: Array = contents[other]
+	contents[i] = []
+	contents[other] = []
+	refresh_jar(i)
+	refresh_jar(other)
+	contents[i] = ground_beans
+	contents[other] = load_beans
+	refresh_jar(i)
+	refresh_jar(other)
+	taken = other
+	dock()

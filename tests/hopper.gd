@@ -51,7 +51,7 @@ func run():
 		game.add_child(m)
 		m.build(game)
 		m.place()
-		m.speed_level = 2 if fast else 3
+		m.speed_level = 2
 		var count := 327 if fast else 73
 		var feed: Array = m.contents[0]
 		feed.assign(game.beans.slice(0,count))

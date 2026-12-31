@@ -14,9 +14,9 @@ func run():
 	game.add_child(machine)
 	machine.build(game)
 	machine.place()
-	for level in 4:
+	for level in 3:
 		machine.speed_level = level
-		var duration: float = [0.99, 0.66, 0.495, 0.33][level]
+		var duration: float = [0.99, 0.66, 0.33][level]
 		var shade := 0 if level % 2 == 0 else 4
 		for bean in game.beans.slice(level * 2, level * 2 + 2):
 			bean.set_meta("shade", shade)
