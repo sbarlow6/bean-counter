@@ -16,6 +16,7 @@ var path := PackedVector2Array()
 var retry := 0.0
 var delivery
 var flight
+var pickup_reservation := 0
 var speed_level := 0
 var equipped := false
 var cargo
@@ -115,7 +116,10 @@ func can_receive_rejects(target) -> bool:
 	if redelivery_time > 0.000001 and target == retry_receiver: return false
 	var free_slots: int = target.input_capacity - target.contents[0].size()
 	if not target.incoming and not target.away(0) and free_slots * 10 >= target.input_capacity:
+		if target.flyer: target.flyer.reject_grace = 0
 		return true
+	if target.flyer and target.incoming and ((cargo and cargo.contents[1]) or machine.contents[machine.reject_slot].size()>=machine.capacity):
+		target.flyer.reject_grace = REDELIVERY_DELAY+0.1
 	delay_redelivery(target)
 	return false
 
@@ -146,16 +150,97 @@ func select_output(dt: float) -> int:
 			priority = rank
 	return best
 
+var queued := false
+var trip_seconds := 0.0
+var delivery_estimate := 18.0
+var reject_grace := 0.0
+
+func dequeue():
+	if queued:
+		game.departure_queue.erase(self)
+		queued = false
+
+func dispatch_threshold() -> int:
+	if not equipped: return 0
+	var demand := ceili((delivery_estimate+2.0)/machine.sort_interval())
+	return mini(demand,machine.input_capacity/2)
+
+func wants_pickup() -> bool:
+	if game.source.is_empty() or machine.away(0) or machine.incoming: return false
+	var count: int = machine.contents[0].size()
+	if count:
+		if not cargo or count > dispatch_threshold(): return false
+		if machine.hopper.exits.is_empty() and machine.waiting_for_output()>0: return false
+	# Give a loaded reject rover one retry window, never an indefinite veto.
+	return reject_grace<=0
+
+func replacement_due() -> bool:
+	var line: Array = game.collection_queue
+	var leader = line[0]
+	var active = leader.flight
+	if leader.phase!=PICKUP or active.stage!=active.CUT or not active.job: return false
+	# Only overlap a committed cut with a complete, ordered standby chain.
+	for i in range(1,line.size()):
+		var peer = line[i]
+		var link = peer.flight.predecessor
+		if peer.phase!=PICKUP or not link or link.get_ref()!=line[i-1]: return false
+	var cut = active.job
+	var remaining: float = cut.REACH+cut.duration+cut.LIFT-cut.elapsed
+	# The hoist still occupies the lane until HOME. Allow for braking and
+	# acceleration, then aim to reach the rim as the next collector takes over.
+	var hoist := 0.5+maxf(0,11.05-active.hover.y)/4.5
+	var socket: Vector3 = machine.to_global(machine.scoop_socket if cargo else machine.sockets[0])+flight.mount_offset()
+	var climb := maxf(0,11.5+flight.mount_offset().y+2.0-socket.y)/7.0
+	var distance: float = (socket-game.centers[0]).slide(Vector3.UP).length()
+	var travel := maxf(0,distance-game.radii[0]-5.0)/(11.0*speed_factor)
+	# Allow the loaded bucket to clear the mound and the first standby
+	# to descend. Short approaches can wait for the actual release.
+	var handoff := 1.0
+	return remaining+hoist+handoff <= climb+travel+0.5
+
+func reserve_pickup() -> bool:
+	var busy: bool = game.pickups_out>=game.PICKUP_LIMIT or game.source.size()<=game.reserved_pickup_capacity
+	if not busy and game.pickups_out==game.PICKUP_POSITIONS and (not game.departure_queue or game.departure_queue.front()==self):
+		busy = not replacement_due()
+	if not queued and (busy or game.departure_queue):
+		game.departure_queue.append(self)
+		queued = true
+	if busy or (queued and game.departure_queue.front()!=self): return false
+	# Reserve the whole bucket even for a partial final load. Beans stay
+	# available to the player and are only removed by the physical scoop.
+	dequeue()
+	game.collection_queue.append(self)
+	pickup_reservation = machine.input_capacity
+	game.reserved_pickup_capacity += pickup_reservation
+	return true
+
+func release_pickup():
+	if pickup_reservation == 0: return
+	game.collection_queue.erase(self)
+	game.reserved_pickup_capacity -= pickup_reservation
+	pickup_reservation = 0
+
+func _exit_tree():
+	if is_instance_valid(game):
+		dequeue()
+		release_pickup()
+
 func step(dt: float):
 	# Count from docking, including time spent swapping containers.
 	if redelivery_time > 0.0 and phase != RETURN and phase != LOWER:
 		redelivery_time = maxf(0.0,redelivery_time - dt)
 	if phase == IDLE:
-		if machine.pending_take >= 0: return
+		if reject_grace>0: reject_grace = maxf(0,reject_grace-dt)
+		if machine.pending_take >= 0:
+			dequeue()
+			return
 		if equipped and not cargo: create_cargo()
 		if air:
-			if game.source.is_empty() or machine.away(0) or machine.incoming: return
-			if machine.contents[0].size() > (machine.refill_threshold() if cargo else 0): return
+			if not wants_pickup():
+				dequeue()
+				return
+			if not reserve_pickup(): return
+			trip_seconds = 0
 			machine.incoming += 1
 			slot = 0
 		else:
@@ -233,18 +318,31 @@ func step(dt: float):
 	delivery.arms(jar if slot>=0 else null)
 
 func advance_air(dt: float, jar: Node3D):
+	trip_seconds += dt
 	match phase:
 		TAKEOFF:
+			if game.source.is_empty():
+				release_pickup()
+				machine.incoming -= 1
+				slot = -1
+				base = machine.to_global(machine.landing_pad)
+				flight.fly_empty(base)
+				phase = LAND
+				return
 			if flight.advance_empty(dt):
 				flight.attach(jar)
 				base = machine.to_global(machine.sockets[0])+flight.mount_offset()
 				if cargo: base.y += 1.68*machine.input_scale
 				phase = PICKUP
 		PICKUP:
+			if flight.stage < flight.CUT and game.source.is_empty():
+				release_pickup()
+				flight.recall_empty()
 			if not flight.advance(dt): return
 			if not cargo:
 				park_container(jar,machine.sockets[0])
 			elif pour.begin(cargo,machine):
+				delivery_estimate = lerpf(delivery_estimate,trip_seconds+1.0,0.25)
 				phase = POUR
 			else:
 				stow_scoop()
@@ -335,6 +433,8 @@ func drive(dt: float):
 			reach = game.radii[pile]+1.7
 	var distance := flat(position).distance_to(goal)
 	if phase == OUTBOUND and distance <= reach:
+		if not receiver and pile == 0 and not delivery.source_lane_available(dt):
+			return
 		if delivery.begin():
 			phase = POUR
 			return

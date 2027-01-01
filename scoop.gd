@@ -53,22 +53,26 @@ func _init(table, point: Vector3, jar_machine = null):
 
 func plan_drag(heading: Basis):
 	contact.basis = heading
-	# Sample the exposed surface along the path of the leading rim.
 	var reach := 0.82*scale_factor
 	drag_distance = reach+clampf(contact.origin.slide(Vector3.UP).length(),0.6,2.5+0.55*scale_factor)
-	duration = 0.65+drag_distance/4.2
+	duration = 0.65+drag_distance/(3.5 if game.source.size()<=30 else 4.2)
+	contact.origin += heading.z*reach
+
+func sample_drag(surface: PackedVector3Array):
+	# Only sample the leading rim once a candidate route has been accepted.
+	var origin := contact.origin-contact.basis.z*(0.82*scale_factor)
+	var inverse := contact.basis.transposed()
 	slope.resize(13)
-	for key in game.heights:
-		if not game.heights[key]: continue
-		var point: Vector3 = game.slots[game.top(key)]
-		var local := heading.transposed()*(point-contact.origin)
+	slope.fill(0.0)
+	for point in surface:
+		if point.y<0: continue
+		var local := inverse*(point-origin)
 		if absf(local.x)>radius*scale_factor or local.z>0.2 or local.z < -drag_distance: continue
 		var index := clampi(roundi(-local.z*12/drag_distance),0,12)
 		slope[index] = maxf(slope[index],point.y)
 	# Bridge gaps in the cut without dropping the load back into a hollow.
 	for i in range(1,slope.size()):
 		slope[i] = maxf(slope[i-1],slope[i])
-	contact.origin += heading.z*reach
 
 func drag_height(t: float) -> float:
 	var sample := t*(slope.size()-1)
@@ -123,11 +127,11 @@ func patch():
 	for hit in game.nearby(point,size):
 		var b = hit.collider.get_meta("bean")
 		if b.index < 0: continue
-		var offset: Vector3 = contact.basis.inverse()*(b.position-point)
 		if machine:
-			if offset.length() > reach*scale_factor: continue
-		elif absf(offset.x)>radius or absf(offset.z)>0.31:
-			continue
+			if b.position.distance_squared_to(point)>reach*reach*scale_factor*scale_factor: continue
+		else:
+			var offset: Vector3 = contact.basis.inverse()*(b.position-point)
+			if absf(offset.x)>radius or absf(offset.z)>0.31: continue
 		candidates.append(b)
 	if machine:
 		candidates.sort_custom(func(a,b): return a.position.distance_squared_to(point)>b.position.distance_squared_to(point))

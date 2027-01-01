@@ -115,7 +115,9 @@ func run():
 		assert(game.piles[0].size()==m.capacity)
 		m.incoming -= 1
 		var count = game.source.size()
-		for i in m.refill_threshold()+1:
+		var threshold: int = m.flyer.dispatch_threshold()
+		assert(threshold==mini(ceili(20.0/m.sort_interval()),m.input_capacity/2))
+		for i in threshold+1:
 			var bean = game.source.back()
 			game.take(bean)
 			m.contents[0].append(bean)
@@ -128,6 +130,9 @@ func run():
 		m.hopper.deliver(m.contents[0])
 		m.refresh_jar(0)
 		count -= 1
+		assert(m.contents[0].size()==threshold)
+		m.flyer.step(1.0/60)
+		assert(m.flyer.phase==m.flyer.TAKEOFF)
 		for frame in 2500:
 			m.flyer.step(1.0/60)
 			game.advance_fills()

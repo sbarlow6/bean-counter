@@ -90,10 +90,77 @@ func advance_swap(dt: float, full: Node3D, spare: Node3D) -> bool:
 		rod(i+4,tip_pos+side,center+side)
 	return t>=1.0
 
+var source_offset := Vector3.ZERO
+var pour_lane: PackedVector3Array
+var lane_retry := 0.0
+
+func make_lane(start: Vector3, aim: Vector3) -> PackedVector3Array:
+	var forward := (aim-start).normalized()
+	var rim := (0.46 if size>1 else 0.34)*size
+	# Upright extension, then the horizontal sweep around the lip up to 2.68 rad.
+	return PackedVector3Array([start,aim-forward*rim,
+		aim-forward*Vector2(rim,0.71*size).length(),
+		aim-forward*(rim*cos(2.68)+0.71*size*sin(2.68))])
+
+func lane_clear(lane: PackedVector3Array, others: Array) -> bool:
+	for other in others:
+		for i in [0,2]:
+			for j in [0,2]:
+				var points := Geometry3D.get_closest_points_between_segments(
+					lane[i],lane[i+1],other.pour_lane[j],other.pour_lane[j+1])
+				var gap: float = size*(0.49 if i==0 else 0.87) + other.size*(0.49 if j==0 else 0.87)
+				if points[0].distance_to(points[1]) < gap+0.08: return false
+	return true
+
+# Include the stream from the lip to the aim point, not just the jar.
+func overlaps_cut(aim: Vector3, start: Vector3, finish: Vector3, bucket_size: float) -> bool:
+	var pair := Geometry3D.get_closest_points_between_segments(
+		drone.position.slide(Vector3.UP),aim,start,finish)
+	var gap := 0.87*size+0.65*bucket_size+0.15
+	return pair[0].distance_squared_to(pair[1])<gap*gap
+
+func source_lane_available(dt: float) -> bool:
+	lane_retry -= dt
+	if lane_retry > 0: return false
+	var center: Vector3 = game.centers[0]
+	var start := drone.position.slide(Vector3.UP)
+	var radial := (start-center).slide(Vector3.UP)
+	var preferred := radial.normalized()*minf(game.radii[0]*0.80,radial.length()*0.80)
+	var others := []
+	var cuts := []
+	for m in game.machines:
+		var flyer = m.flyer
+		if flyer and flyer.phase==flyer.PICKUP:
+			var f = flyer.flight
+			if f.stage<=f.HOIST and f.route.size()==4:
+				cuts.append([f.route[1],f.route[2],f.size])
+			elif f.predecessor and f.standby==f.hover:
+				# The next bucket can lower at the rim before its cut is replanned.
+				var rim: Vector3 = f.standby.slide(Vector3.UP)
+				cuts.append([rim,rim,f.size])
+		var peer = m.rover
+		if not peer or peer == drone or peer.phase != peer.POUR or not peer.delivery.to_source:
+			continue
+		others.append(peer.delivery)
+	# Search both ways around the near half of the pile before yielding.
+	for step in [0,1,-1,2,-2,3,-3,4,-4,5,-5,6,-6]:
+		source_offset = preferred.rotated(Vector3.UP,step*PI/12)
+		pour_lane = make_lane(start,center+source_offset)
+		if not lane_clear(pour_lane,others): continue
+		var clear := true
+		for cut in cuts:
+			if overlaps_cut(center+source_offset,cut[0],cut[1],cut[2]):
+				clear = false
+				break
+		if clear: return true
+	lane_retry = 0.25
+	return false
+
 func begin() -> bool:
 	if drone.cargo:
 		if not prepare(drone.cargo,1,drone.delivery_pile,drone.receiver): return false
 	elif not prepare(drone.machine,drone.slot,drone.delivery_pile,drone.receiver): return false
+	if to_source: target += source_offset
 	var direction := (target-drone.position).slide(Vector3.UP).normalized()
 	heading = Basis(Vector3.UP,atan2(direction.x,direction.z))
 	height = maxf(mount.origin.y+0.32,target.y+0.87*size+0.72)

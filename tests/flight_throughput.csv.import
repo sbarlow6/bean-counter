@@ -1,0 +1,19 @@
+[remap]
+
+importer="csv_translation"
+type="Translation"
+uid="uid://bn0xjd2o6kq4g"
+
+[deps]
+
+files=["res://tests/flight_throughput.drones.translation", "res://tests/flight_throughput.standby.translation", "res://tests/flight_throughput.beans.translation", "res://tests/flight_throughput.trips.translation", "res://tests/flight_throughput.beans.translation", "res://tests/flight_throughput.paired.translation", "res://tests/flight_throughput.per.translation"]
+
+source_file="res://tests/flight_throughput.csv"
+dest_files=["res://tests/flight_throughput.drones.translation", "res://tests/flight_throughput.standby.translation", "res://tests/flight_throughput.beans.translation", "res://tests/flight_throughput.trips.translation", "res://tests/flight_throughput.beans.translation", "res://tests/flight_throughput.paired.translation", "res://tests/flight_throughput.per.translation"]
+
+[params]
+
+compress=1
+delimiter=0
+unescape_keys=false
+unescape_translations=true

@@ -33,6 +33,7 @@ const Optical := preload("res://sorter/optical.gd")
 var optical_button := Button.new()
 const Machine := preload("res://sorter/machine.gd")
 var machines := []
+var sorter_cheat_until := -1
 var preview_machine: Machine
 var carrying: Machine
 var grabbing: Machine
@@ -327,6 +328,8 @@ func make_pile():
 	bounds = bounds.grow(SIZE)
 	for key in columns:
 		heights[key] = columns[key].size()
+		surface_index[key] = surface_points.size()
+		surface_points.append(slots[top(key)])
 		nearby_columns[key] = []
 		for offset in [Vector2i.LEFT,Vector2i.RIGHT,Vector2i.UP,Vector2i.DOWN,Vector2i(2*(key.y&1)-1,1),Vector2i(2*(key.y&1)-1,-1)]:
 			if columns.has(key+offset):
@@ -335,6 +338,9 @@ func make_pile():
 			expose(occupancy[columns[key][-1-i]],2)
 
 var heights := {}
+# One stable entry per column. A negative height marks an empty column.
+var surface_index := {}
+var surface_points := PackedVector3Array()
 
 # Only these two sets differ from the ideal prefix of the radial slot order.
 func classify(i: int):
@@ -369,6 +375,7 @@ func slide(b, i: int, animate: bool):
 func add_top(b, i: int, animate := false):
 	var key = column_at[i]
 	heights[key] += 1
+	surface_points[surface_index[key]] = slots[i]
 	slide(b,i,animate)
 	var depth: int = heights[key]-shell_depth-1
 	if depth >= 0:
@@ -382,6 +389,7 @@ func remove_top(key):
 	var b = occupancy[i]
 	occupancy[i] = null
 	heights[key] -= 1
+	surface_points[surface_index[key]] = slots[top(key)] if heights[key] else Vector3.DOWN
 	classify(i)
 	uncover(key)
 	return b
@@ -457,6 +465,15 @@ func update_mound(dt):
 
 var slots: Array[Vector3] = []
 var source := []
+# Capacity committed to input drones that have not finished their cuts.
+var reserved_pickup_capacity := 0
+# One collector, two standby positions and at most one replacement climbing.
+const PICKUP_POSITIONS := 3
+const PICKUP_LIMIT := PICKUP_POSITIONS+1
+var collection_queue := []
+var pickups_out: int:
+	get: return collection_queue.size()
+var departure_queue := []
 var delivered := []
 var rings := []
 var centers := [Vector3.ZERO]
@@ -723,6 +740,11 @@ func deposit(group, pouring := false, landing_cue = null):
 		finish()
 
 func _unhandled_input(event):
+	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_M:
+		if not finished and Time.get_ticks_msec() <= sorter_cheat_until:
+			sorter_cheat_until = -1
+			max_out_sorter(machines.back())
+		return
 	if grabbing and not event is InputEventMouseMotion: return
 	if selected_machine:
 		if event is InputEventKey and event.pressed and event.physical_keycode == KEY_ESCAPE:
@@ -1459,6 +1481,7 @@ func machine_action() -> bool:
 		if preview_machine.valid:
 			preview_machine.place()
 			machines.append(preview_machine)
+			sorter_cheat_until = Time.get_ticks_msec() + 1000
 			preview_machine = null
 			refresh()
 		return true
@@ -1754,6 +1777,22 @@ func refresh_shop():
 	shop_title.text = "%s sorter #%d     ·     %d coins\n%s" % [kind,machines.find(m)+1,coins,speed]
 	upgrades.queue_redraw()
 
+func increase_sorter_speed(machine: Machine):
+	if not machine is Optical:
+		var level := machine.speed_level
+		machine.elapsed *= float(Machine.INTERVALS[level+1]) / Machine.INTERVALS[level]
+	machine.speed_level += 1
+
+func max_out_sorter(machine: Machine):
+	while machine.speed_level < 2:
+		increase_sorter_speed(machine)
+	if not machine.rover: machine.install(false)
+	if not machine.flyer: machine.install(true)
+	for drone in [machine.rover, machine.flyer]:
+		drone.speed_level = 2
+		drone.equipped = true
+	refresh()
+
 func purchase(i: int):
 	if not selected_machine or finished: return
 	if i >= 3:
@@ -1775,10 +1814,7 @@ func purchase(i: int):
 	if cost < 0 or coins < cost: return
 	coins -= cost
 	if i == 0:
-		if not selected_machine is Optical:
-			var level := selected_machine.speed_level
-			selected_machine.elapsed *= float(Machine.INTERVALS[level+1]) / Machine.INTERVALS[level]
-		selected_machine.speed_level += 1
+		increase_sorter_speed(selected_machine)
 	else:
 		selected_machine.install(i == 2)
 	refresh()

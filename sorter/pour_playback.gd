@@ -151,7 +151,8 @@ func release():
 			if to_source:
 				var offset := spread.limit_length(0.42)
 				mouth += offset
-				mouth.y = maxf(0.05,game.source_peak(game.source.size()+transit.size()+1)-0.58*offset.length())
+				var radius := (mouth-Vector3(game.centers[0])).slide(Vector3.UP).length()
+				mouth.y = maxf(0.05,game.source_peak(game.source.size()+transit.size()+1)-0.58*radius)
 			else:
 				mouth += spread.limit_length(0.21*receiver.input_scale)
 			# A player can aim at an elevated hopper. Leave enough time
