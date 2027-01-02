@@ -22,6 +22,9 @@ var flyer: Node3D
 func away(i) -> bool:
 	return taken == i or jars[i].get_parent() != self
 
+func can_receive_pour() -> bool:
+	return not away(0)
+
 func install(air: bool):
 	var drone = preload("res://sorter/drone.gd").new()
 	game.add_child(drone)
@@ -35,6 +38,14 @@ var capacity := CAPACITY
 var sockets: Array[Vector3] = []
 var input_scale := 1.0
 var input_capacity := CAPACITY
+
+func load_color(slot: int) -> int:
+	var beans: Array = contents[slot]
+	if beans.is_empty(): return 0
+	var shade: int = beans[0].get_meta("shade")
+	for bean in beans:
+		if bean.get_meta("shade") != shade: return 0
+	return shade+1
 
 func limit(i: int) -> int:
 	return input_capacity if i==0 else capacity
@@ -256,7 +267,7 @@ func refresh_jar(i):
 			if batch.visible_instance_count==0:
 				fill_variants[i] = JAR_FILLS.fills.pick_random()
 			for j in range(batch.visible_instance_count,count):
-				batch.set_instance_color(j,Color(game.COLORS[i-1]))
+				batch.set_instance_color(j,Color(game.COLORS[contents[i][j].get_meta("shade")]))
 				if j<count-1:
 					var tracks: Dictionary = fill_variants[i][j]
 					for index in tracks:
@@ -264,7 +275,7 @@ func refresh_jar(i):
 						pose.basis = pose.basis.scaled(Vector3.ONE*JAR_FILLS.BEAN_SCALE)
 						batch.set_instance_transform(index,pose)
 			drop_times[i] = 0.0
-			animate_drop(i,0.0)
+			animate_drop(i,1.0 if away(i) else 0.0)
 		batch.visible_instance_count = count
 		return
 	refresh_input(JAR_FILLS.fills)
@@ -478,26 +489,27 @@ func advance_sort(dt):
 
 # Keep the role and packing data at the socket. The displaced shell
 # remains on the ground until the player picks it up.
-func exchange_shell(other: int):
+func exchange_shell(other: int, receiver = self):
 	var i := taken
-	var displaced: Node3D = jars[other]
+	var displaced: Node3D = receiver.jars[other]
 	var held: Node3D = jars[i]
 	var held_batch := held.get_node("Beans") as MultiMeshInstance3D
 	var ground_batch := displaced.get_node("Beans") as MultiMeshInstance3D
-	held_batch.multimesh = displays[other]
+	held_batch.multimesh = receiver.displays[other]
 	ground_batch.multimesh = displays[i]
 	jars[i] = displaced
-	jars[other] = held
+	receiver.jars[other] = held
 	# Reset both recordings before changing roles, even for equal loads.
 	var load_beans: Array = contents[i]
-	var ground_beans: Array = contents[other]
+	var ground_beans: Array = receiver.contents[other]
 	contents[i] = []
-	contents[other] = []
+	receiver.contents[other] = []
 	refresh_jar(i)
-	refresh_jar(other)
+	receiver.refresh_jar(other)
 	contents[i] = ground_beans
-	contents[other] = load_beans
+	receiver.contents[other] = load_beans
 	refresh_jar(i)
-	refresh_jar(other)
-	taken = other
-	dock()
+	receiver.refresh_jar(other)
+	taken = -1
+	receiver.taken = other
+	receiver.dock()

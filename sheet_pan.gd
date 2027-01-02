@@ -1,6 +1,6 @@
 extends Node3D
 
-const CAPACITY := 30
+var capacity := 30
 const WIDTH := 2.56
 const DEPTH := WIDTH * 9.0 / 16.0
 const LIP := DEPTH / 2.0 - 0.022
@@ -50,7 +50,7 @@ func scatter_center():
 	# Work in bean lengths and widths so the spacing follows the bean shape.
 	var bounds := Vector2(0.45/0.214,0.59/0.15)
 	var points: Array[Vector2] = []
-	for i in CAPACITY:
+	for i in capacity:
 		points.append(Vector2(randf_range(-1,1),randf_range(-1,1))*bounds)
 	# Separate close neighbors without snapping them to rows.
 	for step in 100:
@@ -135,19 +135,28 @@ func advance(dt: float, speed: float, sorting: bool, carried: Dictionary):
 		carried[b].transform = Transform3D(Basis(Vector3.UP,angle),pos)
 
 func unload(shade: int) -> Array:
+	if not ready_to_empty: return []
+	return withdraw(shade,cargo.size())
+
+func withdraw(shade: int, limit: int) -> Array:
 	var group := []
-	if ready_to_empty:
-		for b in cargo.duplicate():
-			if b.get_meta("shade")==shade:
-				group.append(b)
-				cargo.erase(b)
-				paths.erase(b)
+	var removed := []
+	for b in cargo.duplicate():
+		if group.size() >= limit: break
+		if shade >= 0 and b.get_meta("shade") != shade: continue
+		group.append(b)
+		removed.append(paths[b].order)
+		cargo.erase(b)
+		paths.erase(b)
+	# Preserve progress when only part of an unsorted load was transferred.
+	removed.sort()
+	removed.reverse()
+	for order in removed:
+		for path in paths.values():
+			if path.order > order: path.order -= 1
+		if sorted_count > order: sorted_count = maxf(order,sorted_count-1)
 	if cargo.is_empty():
 		center_slots.clear()
 		ready_to_empty = false
 		sorted_count = 0
 	return group
-
-
-
-

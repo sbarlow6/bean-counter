@@ -8,9 +8,10 @@ var reach_time: float
 var rate: float
 
 func begin(sender, pile: int, destination) -> bool:
-	if destination and destination.incoming: return false
+	if destination and destination.incoming and ground_slot < 0: return false
+	if pile > 0 and sender.load_color(sender.taken) != pile: return false
 	if not prepare(sender,sender.taken,pile,destination): return false
-	if receiver: receiver.incoming += 1
+	if receiver and ground_slot < 0: receiver.incoming += 1
 	# Leave the camera's coordinate frame until the jar is back in hand.
 	start_pose = jar.global_transform
 	jar.top_level = true
@@ -20,7 +21,7 @@ func begin(sender, pile: int, destination) -> bool:
 	height = target.y+0.87*size+0.72
 	ready_pose = pour_pose(0,height)
 	reach_time = clampf(start_pose.origin.distance_to(ready_pose.origin)/10.0,0.32,0.85)
-	rate = lerpf(1.85,1.28,sqrt(float(limit)/machine.capacity))
+	rate = lerpf(1.85,1.28,sqrt(float(limit)/machine.limit(slot)))
 	stage = EXTEND
 	return true
 
@@ -50,7 +51,7 @@ func advance(dt: float) -> bool:
 			if time<duration or transit: return false
 			jar.top_level = false
 			jar.transform = mount
-			if receiver:
+			if receiver and ground_slot < 0:
 				receiver.incoming -= 1
 			return true
 	time = 0

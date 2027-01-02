@@ -14,12 +14,7 @@ var reject_pile := 0
 var matching_pile := 0
 
 func single_color_pile() -> int:
-	var rejects: Array = contents[reject_slot]
-	if rejects.is_empty(): return 0
-	var shade: int = rejects[0].get_meta("shade")
-	for bean in rejects:
-		if bean.get_meta("shade") != shade: return 0
-	return shade+1
+	return load_color(reject_slot)
 
 const START := RUNS.START
 const END := RUNS.END
@@ -86,7 +81,7 @@ func refresh_jar(i):
 					falling[i].erase(index)
 		for index in range(batch.visible_instance_count,beans.size()):
 			batch.set_instance_color(index,Color(game.COLORS[beans[index].get_meta("shade")]))
-			animate_bucket_bean(i,index,0.0)
+			animate_bucket_bean(i,index,5.0 if away(i) else 0.0)
 		batch.visible_instance_count = beans.size()
 		return
 	refresh_input(BUCKETS.fills)

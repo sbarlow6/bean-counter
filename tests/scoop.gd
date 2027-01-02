@@ -24,7 +24,7 @@ func run():
 	assert(s.loose.has(loose))
 	for i in 60: await physics_frame
 	s.coins = 1030
-	s.toggle_pan()
+	s.buy_pan()
 	s.use_pan()
 	check_scoop_audio(s)
 	for i in 80: await physics_frame
@@ -35,7 +35,7 @@ func run():
 		s.update_view()
 		s.use_pan()
 	assert(s.delivered.size()==30)
-	s.toggle_pan()
+	s.equip_pan(false)
 	s.player = Vector3(0,0,4)
 	s.update_view()
 	s.buy_sorter(true)
@@ -45,7 +45,8 @@ func run():
 	m.place()
 	m.detach(0)
 	for j in 60: await physics_frame
-	s.fill_jar(m)
+	s.primary_action()
+	assert(s.carrying == m and s.fills.has(m))
 	check_scoop_audio(s)
 	for i in 110:
 		await physics_frame

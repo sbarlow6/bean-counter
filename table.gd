@@ -12,10 +12,20 @@ extends Node3D
 @export_range(0.1,60,0.1) var pan_beans_per_second := 6.0
 var pan := preload("res://sheet_pan.gd").new()
 var pan_button := Button.new()
-var pan_owned := false
+@export var pan_upgrade_prices := [60, 90]
+var pan_level := 0
+var store := ColorRect.new()
+var controls := Label.new()
+var store_note := Label.new()
+var placement_cost := 0
+var restore_pan := false
 const Scoop := preload("res://scoop.gd")
 var scooping := false
 var stroke
+@export_group("Spare container")
+@export_range(0,10000,1) var spare_price := 100
+const Spare := preload("res://sorter/spare.gd")
+var spare_button := Button.new()
 @export_group("Arduino sorter")
 @export_range(0,10000,1) var sorter_price := 100
 @export var speed_prices := Vector2i(25, 50)
@@ -510,7 +520,6 @@ var recent_reward: Label
 var ui := CanvasLayer.new()
 var upgrade := Button.new()
 const WORKER_PURCHASES := false
-var hire := Button.new()
 var balance := Label.new()
 var hint := Label.new()
 var progress := ProgressBar.new()
@@ -762,6 +771,10 @@ func deposit(group, pouring := false, landing_cue = null):
 		finish()
 
 func _unhandled_input(event):
+	if store.visible:
+		if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode in [KEY_TAB, KEY_ESCAPE]:
+			set_store(false)
+		return
 	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_M:
 		if not finished and Time.get_ticks_msec() <= sorter_cheat_until:
 			sorter_cheat_until = -1
@@ -781,19 +794,26 @@ func _unhandled_input(event):
 				if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 					jump()
 			KEY_ESCAPE:
+				if preview_machine:
+					preview_machine.queue_free()
+					preview_machine = null
+					placement_cost = 0
+					pan.visible = restore_pan
+					update_view()
+					refresh()
+					return
 				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED else Input.MOUSE_MODE_CAPTURED
 			KEY_C:
 				coins += 100
 				sounds.payout(100)
 				refresh()
-			KEY_B: buy_sorter()
-			KEY_O: buy_sorter(true)
-			KEY_I: buy_sorter(false,true)
-			KEY_P: toggle_pan()
-			KEY_G: buy_grab()
-			KEY_H: buy_worker()
+			KEY_TAB:
+				if not preview_machine and not scooping:
+					set_store(true)
+				return
+			KEY_1: equip_pan(false)
+			KEY_2: equip_pan(true)
 			KEY_R: restart()
-			KEY_Q: set_down()
 	if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 		if event is InputEventMouseButton and event.pressed:
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -805,6 +825,9 @@ func _unhandled_input(event):
 		update_view()
 	elif event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT and event.pressed:
 		primary_action()
+	elif event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_RIGHT and event.pressed and carrying:
+		if not player_pour and not fills.has(carrying) and can_fill():
+			fill_jar(carrying)
 
 func primary_action():
 	if machine_action():
@@ -817,15 +840,35 @@ func primary_action():
 		pick()
 
 
-func toggle_pan():
-	if finished or held or pan.cargo or scooping or carrying or preview_machine:
+func next_pan_price() -> int:
+	return pan_price if pan_level == 0 else pan_upgrade_prices[pan_level-1]
+
+func buy_spare():
+	if finished or carrying or grabbing or preview_machine or not hands_free() or coins < spare_price:
 		return
-	if not pan_owned:
-		if coins < pan_price:
-			return
-		coins -= pan_price
-		pan_owned = true
-	pan.visible = not pan.visible
+	coins -= spare_price
+	pan.hide()
+	carrying = Spare.new()
+	add_child(carrying)
+	carrying.build(self)
+	update_view()
+	set_store(false)
+
+func buy_pan():
+	if finished or pan_level >= 3 or coins < next_pan_price() or scooping:
+		return
+	coins -= next_pan_price()
+	pan_level += 1
+	pan.capacity = 30 + 10*(pan_level-1)
+	pan.center_slots.clear()
+	if pan_level == 1:
+		equip_pan(true)
+	refresh()
+
+func equip_pan(enabled: bool):
+	if finished or held or pan.cargo or scooping or carrying or preview_machine or (enabled and not pan_level):
+		return
+	pan.visible = enabled
 	update_view()
 	refresh()
 
@@ -833,6 +876,15 @@ func use_pan():
 	if scooping:
 		return
 	if pan.cargo:
+		if over_source():
+			var returned := pan.withdraw(-1,pan.cargo.size())
+			for bean in returned:
+				release_visual(bean)
+				restore_source_bean(bean)
+			sounds.effect("pour")
+			layout()
+			refresh()
+			return
 		var group := pan.unload(zone()-1)
 		for b in group:
 			release_visual(b)
@@ -872,7 +924,7 @@ func position_pan():
 
 func advance_scoop(dt):
 	var done: bool = stroke.advance(dt)
-	hint.text = "Scooping    ·    %d / %d" % [stroke.caught.size(),pan.CAPACITY]
+	hint.text = "Scooping    ·    %d / %d" % [stroke.caught.size(),pan.capacity]
 	if done:
 		if stroke.caught: sounds.effect("pan")
 		scooping = false
@@ -884,10 +936,10 @@ func update_pan(dt):
 		advance_scoop(dt)
 		return
 	if pan.cargo.is_empty():
-		hint.text = "Click the mixed pile to scoop 30 beans   ·   P for hands"
+		hint.text = "Click the mixed pile to scoop up to %d beans" % pan.capacity
 		return
 	var sorting := -rad_to_deg(pitch) >= pan_down_angle_degrees
-	pan.advance(dt,pan_beans_per_second,sorting,carried)
+	pan.advance(dt,pan_beans_per_second*(1.0+0.3*(pan_level-1)),sorting,carried)
 	if not pan.ready_to_empty:
 		var action := "Sorting" if sorting else "Look down at least %d° to sort" % pan_down_angle_degrees
 		hint.text = "%s    ·    %d / %d" % [action,int(pan.sorted_count),pan.cargo.size()]
@@ -1180,45 +1232,70 @@ func build_ui():
 	caption.text = "Grabbing"
 	place(caption,Control.PRESET_CENTER_TOP,Vector2(-140,-36),Vector2(280,32),22,grab_bar)
 	grab_bar.hide()
-	place(hint,Control.PRESET_CENTER_BOTTOM,Vector2(-450,-159),Vector2(900,40),20)
-	place(upgrade,Control.PRESET_CENTER_BOTTOM,Vector2(-461,-91),Vector2(230,70),18)
-	place(hire,Control.PRESET_CENTER_BOTTOM,Vector2(-17,-91),Vector2(270,70),18)
-	place(pan_button,Control.PRESET_CENTER_BOTTOM,Vector2(-218,-91),Vector2(324,70),18)
-	pan_button.pressed.connect(toggle_pan)
-	place(sorter_button,Control.PRESET_CENTER_BOTTOM,Vector2(120,-121),Vector2(331,38),16)
-	place(optical_button,Control.PRESET_CENTER_BOTTOM,Vector2(120,-81),Vector2(331,38),16)
-	place(industrial_button,Control.PRESET_CENTER_BOTTOM,Vector2(120,-41),Vector2(331,38),16)
-	industrial_button.pressed.connect(buy_sorter.bind(false,true))
-	optical_button.pressed.connect(buy_sorter.bind(true))
-	sorter_button.pressed.connect(buy_sorter)
+	place(hint,Control.PRESET_CENTER_BOTTOM,Vector2(-450,-105),Vector2(900,40),20)
 	hint.add_theme_constant_override("outline_size",7)
+	place(controls,Control.PRESET_CENTER_BOTTOM,Vector2(-400,-62),Vector2(800,44),21)
+	controls.add_theme_constant_override("outline_size",7)
+	ui.add_child(store)
+	store.color = Color("081a20bf")
+	store.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	store.hide()
+	var panel := Panel.new()
+	place(panel,Control.PRESET_CENTER,Vector2(-380,-220),Vector2(760,440),18,store)
+	panel.add_theme_stylebox_override("panel",style("12362f"))
+	var title := Label.new()
+	title.text = "SHOP"
+	place(title,0,Vector2(20,12),Vector2(720,54),32,panel)
+	place(upgrade,0,Vector2(24,82),Vector2(228,100),18,panel)
+	place(pan_button,0,Vector2(266,82),Vector2(228,100),18,panel)
+	place(spare_button,0,Vector2(508,82),Vector2(228,100),18,panel)
+	spare_button.pressed.connect(buy_spare)
 	upgrade.pressed.connect(buy_grab)
-	hire.pressed.connect(buy_worker)
+	pan_button.pressed.connect(buy_pan)
+	var buttons := [sorter_button,optical_button,industrial_button]
+	for i in buttons.size():
+		place(buttons[i],0,Vector2(24+i*242,198),Vector2(228,100),19,panel)
+		buttons[i].pressed.connect(buy_sorter.bind(i==1,i==2))
+	for button in buttons + [upgrade,pan_button,spare_button]:
+		button.add_theme_stylebox_override("disabled",style("424b4c"))
+		button.add_theme_color_override("font_disabled_color",Color("bdc3c3"))
+	place(store_note,0,Vector2(20,310),Vector2(720,44),18,panel)
+	var close := Button.new()
+	place(close,0,Vector2(260,368),Vector2(240,48),18,panel)
+	close.text = "Close   [Tab / Esc]"
+	close.pressed.connect(set_store.bind(false))
+
+func set_store(open: bool):
+	store.visible = open
+	reticle.visible = not open
+	hint.visible = not open
+	controls.visible = not open
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if open else Input.MOUSE_MODE_CAPTURED
+	refresh()
+
+func offer(button: Button, title: String, price: int, blocked := false):
+	button.text = title + "\n" + ("MAX" if price < 0 else "%d coins" % price)
+	button.disabled = blocked or price < 0 or coins < price
 
 func refresh():
 	if selected_machine: refresh_shop()
-	industrial_button.text = "[I] Industrial sorter   /   %d coins" % industrial_price
-	industrial_button.disabled = coins < industrial_price or not hands_free() or carrying!=null or preview_machine!=null
-	optical_button.text = "[O] Optical sorter   /   %d coins" % optical_price
-	optical_button.disabled = coins < optical_price or not hands_free() or carrying!=null or preview_machine!=null
-	sorter_button.text = "[B] Arduino sorter   /   %d coins" % sorter_price
-	sorter_button.disabled = coins < sorter_price or not hands_free() or carrying!=null or preview_machine!=null
-	pan_button.disabled = carrying!=null or preview_machine!=null or scooping or (not pan_owned and coins < pan_price) or not pan.cargo.is_empty() or not held.is_empty()
-	pan_button.text = "[P] White Sheet Pan   /   %d coins" % pan_price
-	if pan_owned:
-		pan_button.text = "[P] Use hands" if pan.visible else "[P] Equip White Sheet Pan"
-	if scooping:
-		pan_button.text = "Scooping…"
-	elif pan.cargo:
-		pan_button.text = "White Sheet Pan   ·   %d / 30" % pan.cargo.size()
+	var blocked := not hands_free() or carrying != null or preview_machine != null
+	store_note.text = "Free your hands to buy a container or place a sorter." if blocked else "Sorters are charged on placement. Press Esc to cancel."
+	offer(spare_button,"Spare container\n1,000 beans",spare_price,blocked)
+	offer(industrial_button,"Industrial sorter",industrial_price,blocked)
+	offer(optical_button,"Optical sorter",optical_price,blocked)
+	offer(sorter_button,"Arduino sorter",sorter_price,blocked)
+	var tier := mini(3,pan_level+1)
+	var name_text := "Sheet Pan" if tier == 1 else "Sheet Pan %d" % tier
+	name_text += "\n%d beans  ·  +%d%% speed" % [30+10*(tier-1),30*(tier-1)] if tier > 1 else "\n30 beans"
+	offer(pan_button,name_text,-1 if pan_level >= 3 else next_pan_price())
+	offer(upgrade,"Grab %d at a time" % mini(4,capacity+1),-1 if capacity > grab_prices.size() else grab_prices[capacity-1])
+	controls.text = "[Tab] SHOP     ·     [1] Open hand     ·     [2] Sheet Pan" + (" (locked)" if not pan_level else "")
+	if preview_machine:
+		controls.text = "[Click] Place for %d coins     ·     [Esc] Cancel" % placement_cost
 	stats.text = "%s / %s beans counted" % [delivered.size(),COUNT]
 	progress.value = delivered.size()
 	balance.text = "%d coins    ·    %d / 5" % [coins,delivered.size()%5]
-	upgrade.disabled = capacity > grab_prices.size() or coins < grab_prices[capacity-1]
-	upgrade.text = "Grab 4   /   Max" if capacity > grab_prices.size() else "[G] Grab %d   /   %d coins" % [capacity+1,grab_prices[capacity-1]]
-	hire.visible = WORKER_PURCHASES
-	hire.disabled = not WORKER_PURCHASES or coins < hire_price
-	hire.text = "[H] Hire worker   /   %d coins" % hire_price
 	for i in 5:
 		counters[i].text = "%s  %d" % [NAMES[i],piles[i].size()]
 		signs[i].text = counters[i].text
@@ -1242,6 +1319,8 @@ func reward(n,earned):
 
 func finish():
 	sounds.effect("complete")
+	if store.visible: set_store(false)
+	controls.hide()
 	if selected_machine: close_shop()
 	finished = true
 	if preview_machine: preview_machine.hide()
@@ -1284,7 +1363,9 @@ func buy_sorter(optical := false, industrial := false):
 	var cost := industrial_price if industrial else optical_price if optical else sorter_price
 	if finished or carrying or preview_machine or coins<cost or not hands_free():
 		return
-	coins -= cost
+	placement_cost = cost
+	restore_pan = pan.visible
+	if store.visible: set_store(false)
 	pan.hide()
 	if industrial:
 		preview_machine = preload("sorter/industrial.tscn").instantiate()
@@ -1367,35 +1448,68 @@ func set_down():
 	carrying = null
 	refresh()
 
-func empty_socket() -> int:
+func socket_target() -> Array:
 	var best := INF
-	var result := -1
-	for i in carrying.jars.size():
-		if i!=carrying.taken and not grounded.has(carrying.jars[i]): continue
-		var p := camera.to_local(carrying.to_global(carrying.sockets[i]))
-		var miss := Vector2(p.x,p.y).length()
-		if p.z>=0 or -p.z>10 or miss>0.8*(carrying.input_scale if i==0 else carrying.jar_scale): continue
-		if miss/-p.z<best:
-			best = miss/-p.z
-			result = i
-	if result<0 and aiming_at_rack(): return carrying.taken
+	var result := []
+	for rack in machines:
+		for i in rack.jars.size():
+			if not (rack == carrying and i == carrying.taken) and not grounded.has(rack.jars[i]): continue
+			if rack != carrying and carrying.limit(carrying.taken) != rack.limit(i): continue
+			var p := camera.to_local(rack.to_global(rack.sockets[i]))
+			var miss := Vector2(p.x,p.y).length()
+			if p.z>=0 or -p.z>10 or miss>0.8*(rack.input_scale if i==0 else rack.jar_scale): continue
+			if miss/-p.z<best:
+				best = miss/-p.z
+				result = [rack,i]
 	return result
 
-func fits_socket(from: int, to: int) -> bool:
-	var beans_in_jar: Array = carrying.contents[from]
-	if beans_in_jar.size()>carrying.limit(to): return false
-	if to==0 or carrying.destination(to)==0: return true
-	for bean in beans_in_jar:
-		if bean.get_meta("shade")+1!=carrying.destination(to): return false
+func fits_socket(beans: Array, rack: Machine, slot: int) -> bool:
+	if beans.size()>rack.limit(slot): return false
+	if slot==0 or rack.destination(slot)==0: return true
+	for bean in beans:
+		if bean.get_meta("shade")+1!=rack.destination(slot): return false
 	return true
 
+func can_exchange(rack: Machine, slot: int) -> bool:
+	var k := carrying.taken
+	# The displaced jar stays on the ground, where its color is unrestricted.
+	return fits_socket(carrying.contents[k],rack,slot) and rack.contents[slot].size() <= carrying.limit(k)
 
-func jar_target() -> Array:
+var mixed_warning: Label
+
+func warn_mixed():
+	if is_instance_valid(mixed_warning): mixed_warning.queue_free()
+	mixed_warning = Label.new()
+	place(mixed_warning,Control.PRESET_CENTER,Vector2(-275,-104),Vector2(550,54),29)
+	mixed_warning.text = "mixed beans not allowed"
+	mixed_warning.add_theme_color_override("font_color",Color("ff997d"))
+	mixed_warning.add_theme_constant_override("outline_size",8)
+	var flash := mixed_warning.create_tween()
+	flash.tween_property(mixed_warning,"modulate:a",0.4,0.12)
+	flash.tween_property(mixed_warning,"modulate:a",1.0,0.12)
+	flash.tween_property(mixed_warning,"modulate:a",0.0,0.35).set_delay(0.85)
+	flash.tween_callback(mixed_warning.queue_free)
+
+func attach_container(rack: Machine, slot: int):
+	var k := carrying.taken
+	if not can_exchange(rack,slot):
+		if slot>0 and rack.destination(slot)>0 and carrying.contents[k] and not carrying.load_color(k):
+			warn_mixed()
+		return
+	if rack == carrying and slot == k:
+		carrying.dock()
+	else:
+		grounded[rack.jars[slot]] = [carrying,k]
+		carrying.exchange_shell(slot,rack)
+	carrying = null
+	refresh()
+
+func jar_target(include_outputs := false) -> Array:
 	var best := INF
 	var result := []
 	for machine in machines:
 		for i in machine.sockets.size():
-			if (i==0 and machine.incoming) or machine.away(i) or (carrying and i!=0): continue
+			if (i==0 and machine.incoming) or machine.away(i) or (carrying and i!=0 and not include_outputs): continue
 			var pos: Vector3 = camera.to_local(machine.to_global(machine.sockets[i]))
 			var d := -pos.z
 			if d<=0 or d>10: continue
@@ -1421,14 +1535,15 @@ var fills := {}
 
 func fill_jar(machine: Machine):
 	if not source or fills.has(machine): return
-	var count := mini(machine.input_capacity-machine.contents[0].size(),source.size())
+	var slot := machine.taken if carrying == machine else 0
+	var count := mini(machine.limit(slot)-machine.contents[slot].size(),source.size())
 	if count <= 0: return
 	var point := landing()
-	if carrying == machine and machine.taken == 0:
+	if carrying == machine:
 		sounds.effect("scoop")
 		var anchor = aimed()
 		if anchor and anchor.index >= 0: point = anchor.position
-		fills[machine] = Scoop.new(self,point,machine)
+		fills[machine] = Scoop.new(self,point,machine,slot)
 		return
 	else:
 		sounds.machine_effect(machine, "scoop")
@@ -1484,9 +1599,10 @@ func advance_fills():
 func over_source() -> bool:
 	return can_fill() or (pitch<0 and landing().length()<=radii[0] and camera.position.length()<=REACH)
 
-func start_player_pour(pile: int, receiver = null):
+func start_player_pour(pile: int, receiver = null, ground_slot := -1):
 	if player_pour: return
 	var pour = preload("sorter/player_pour.gd").new()
+	pour.ground_slot = ground_slot
 	if pour.begin(carrying,pile,receiver):
 		player_pour = pour
 
@@ -1515,10 +1631,88 @@ func restore_source_bean(bean):
 	falling[bean] = [bean.transform,0.0,0.14+delta.length()/6.0,
 		axis.normalized(),Transform3D(bean.get_meta("basis"),slots[site])]
 
+func fill_container(rack: Machine, slot: int):
+	var beans: Array = rack.contents[slot]
+	var space := rack.limit(slot)-beans.size()
+	if space <= 0: return
+	var required := rack.destination(slot) if slot > 0 and not rack.away(slot) else 0
+	var group := []
+	if held:
+		for bean in held.duplicate():
+			if group.size() >= space: break
+			if required and bean.get_meta("shade")+1 != required: continue
+			held.erase(bean)
+			group.append(bean)
+	elif pan.cargo:
+		var color: int = required if required else rack.load_color(slot)
+		group = pan.withdraw(color-1,space)
+	if group.is_empty(): return
+	for bean in group:
+		release_visual(bean)
+		conceal(bean)
+	beans.append_array(group)
+	rack.refresh_jar(slot)
+	sounds.effect("tap" if group.size()==1 else "pour")
+	refresh()
+
+# The HUD and left click resolve the same target in the same order.
+func container_action(execute := false) -> String:
+	if player_pour: return "Pouring"
+	if fills.has(carrying): return "Scooping"
+	var k := carrying.taken
+	var count: int = carrying.contents[k].size()
+	var blocked := "Aim at clear ground to set down"
+	var ground := ground_target() if count else []
+	if ground:
+		var other: Machine = ground[0]
+		var index: int = ground[1]
+		var room: int = other.limit(index)-other.contents[index].size()
+		if room > 0:
+			if execute: start_player_pour(0,other,index)
+			var label := "spare container" if other is Spare else "container"
+			return "Click to pour %d into %s" % [mini(count,room),label]
+		return "Container full"
+	var socket := socket_target()
+	if socket:
+		var compatible := can_exchange(socket[0],socket[1])
+		if execute: attach_container(socket[0],socket[1])
+		if not compatible: return "Incompatible contents"
+		return "Click to attach to "+socket[0].jar_name(socket[1])
+	if count:
+		var receiver := jar_target(true)
+		if receiver and receiver[1]==0:
+			if receiver[0].contents[0].size() >= receiver[0].input_capacity: return "Input full"
+			if execute: start_player_pour(0,receiver[0])
+			return "Click to top up input"
+		var pile := carrying.load_color(k)
+		if receiver and receiver[0].destination(receiver[1])>0 and not pile:
+			if execute: warn_mixed()
+			return "Incompatible contents"
+		if pile and zone() == pile:
+			if execute: start_player_pour(pile)
+			return "Click to deliver to the %s pile" % NAMES[pile-1]
+		if over_source():
+			var top_up := count < carrying.limit(k) and not source.is_empty()
+			if execute: start_player_pour(0)
+			return "Click to return beans to the mixed pile" + ("   ·   Right-click to scoop more" if top_up else "")
+	elif can_fill():
+		if execute: fill_jar(carrying)
+		return "Click to scoop from the mixed pile"
+	if not carrying is Spare and aiming_at_rack():
+		var compatible := can_exchange(carrying,k)
+		if execute: attach_container(carrying,k)
+		return "Click to reattach" if compatible else "Incompatible contents"
+	var size := carrying.input_scale if k==0 else carrying.jar_scale
+	if not clear_ground(landing(),0.56*size): return blocked
+	if execute: set_down()
+	return "Click to set down"
+
 func machine_action() -> bool:
 	if player_pour or (carrying and fills.has(carrying)): return true
 	if preview_machine:
-		if preview_machine.valid:
+		if preview_machine.valid and coins >= placement_cost:
+			coins -= placement_cost
+			placement_cost = 0
 			preview_machine.place()
 			machines.append(preview_machine)
 			sorter_cheat_until = Time.get_ticks_msec() + 1000
@@ -1526,38 +1720,14 @@ func machine_action() -> bool:
 			refresh()
 		return true
 	if carrying:
-		var k := carrying.taken
-		var beans_in_jar: Array = carrying.contents[k]
-		if carrying is Optical and k==carrying.reject_slot and beans_in_jar:
-			var receiver := jar_target()
-			if receiver:
-				start_player_pour(0,receiver[0])
-				return true
-			var pile: int = carrying.single_color_pile()
-			if pile and zone() == pile:
-				start_player_pour(pile)
-				return true
-			if over_source():
-				start_player_pour(0)
-				return true
-		elif k>0 and zone()==carrying.destination(k) and beans_in_jar:
-			start_player_pour(carrying.destination(k))
-			return true
-		elif k==0 and beans_in_jar.size()<carrying.input_capacity and can_fill():
-			fill_jar(carrying)
-			return true
-		var socket := empty_socket()
-		if socket>=0:
-			if socket==k:
-				carrying.dock()
-			elif fits_socket(k,socket) and fits_socket(socket,k):
-				grounded[carrying.jars[socket]] = [carrying,k]
-				carrying.exchange_shell(socket)
-			else: return true
-			carrying = null
-			refresh()
+		container_action(true)
 		return true
 	var placed_jar := ground_target()
+	if not scooping and (held or pan.cargo):
+		var container := placed_jar if placed_jar else jar_target()
+		if container:
+			fill_container(container[0],container[1])
+			return true
 	if placed_jar and hands_free():
 		carrying = placed_jar[0]
 		grounded.erase(carrying.jars[placed_jar[1]])
@@ -1601,26 +1771,21 @@ func machine_hint():
 	elif carrying:
 		var k := carrying.taken
 		var n: int = carrying.contents[k].size()
-		var action := "Click the sorter to reattach"
-		if fills.has(carrying): action = "Scooping"
-		elif k==0 and n==0: action = "Click the mixed pile to fill"
-		if k>0 and n: action = "Click the matching pile to deliver"
-		if carrying is Optical and k==carrying.reject_slot and n:
-			action = "Click mixed pile or any sorter input"
-			if carrying.matching_pile:
-				action = "Click %s pile, mixed pile or sorter input" % NAMES[carrying.matching_pile-1]
-			var receiver := jar_target()
-			if receiver:
-				var space: int = receiver[0].input_capacity-receiver[0].contents[0].size()
-				action = "Click to top up input" if space else "Input full"
-		var socket := empty_socket()
-		if socket>=0:
-			action = "Click to attach to "+carrying.jar_name(socket)
-			if not fits_socket(k,socket) or not fits_socket(socket,k): action = "Incompatible contents"
-		if not player_pour and not fills.has(carrying):
-			action += "   ·   Q to set down" if clear_ground(landing(),0.56*(carrying.input_scale if k==0 else carrying.jar_scale)) else "   ·   Need clear ground for Q"
-		if player_pour: action = "Pouring"
+		var action := container_action()
 		hint.text = "%s   %d / %d    ·    %s" % [carrying.jar_name(k),n,carrying.limit(k),action]
+	elif not scooping and (held or pan.cargo):
+		var container := ground_target()
+		if not container: container = jar_target()
+		if container:
+			var rack: Machine = container[0]
+			var slot: int = container[1]
+			var count: int = rack.contents[slot].size()
+			var color: int = rack.destination(slot) if slot > 0 and not rack.away(slot) else 0
+			if not color and pan.cargo: color = rack.load_color(slot)
+			var what: String = NAMES[color-1] if color else "all"
+			hint.text = "Container full" if count>=rack.limit(slot) else "Click to add %s beans   (%d / %d)" % [what,count,rack.limit(slot)]
+		elif pan.cargo and over_source():
+			hint.text = "Click to return all pan beans to the mixed pile"
 	elif hands_free() and ground_target():
 		var placed_jar := ground_target()
 		hint.text = "Click to pick up container   ·   %d beans" % placed_jar[0].contents[placed_jar[1]].size()

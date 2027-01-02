@@ -8,6 +8,9 @@ var game
 var size: float
 var jar: Node3D
 var receiver
+var ground_slot := -1
+var receiving_slot := 0
+var receiving_scale: float
 var to_source := false
 var slot: int
 var stage: int
@@ -31,7 +34,7 @@ var full_delivery := false
 func prepare(sender, index: int, pile: int, destination) -> bool:
 	machine = sender
 	game = machine.game
-	size = machine.jar_scale
+	size = machine.input_scale if index==0 else machine.jar_scale
 	slot = index
 	jar = machine.jars[slot]
 	receiver = destination
@@ -39,13 +42,17 @@ func prepare(sender, index: int, pile: int, destination) -> bool:
 	load_count = machine.contents[slot].size()
 	limit = load_count
 	if receiver:
-		if receiver.away(0): return false
-		if not full_delivery: limit = mini(limit,receiver.input_capacity-receiver.contents[0].size())
-		target = receiver.to_global(receiver.sockets[0])+Vector3.UP*0.72*receiver.input_scale
+		if ground_slot >= 0:
+			receiving_slot = ground_slot
+			if not game.grounded.has(receiver.jars[ground_slot]): return false
+		elif not receiver.can_receive_pour(): return false
+		receiving_scale = receiver.input_scale if receiving_slot == 0 else receiver.jar_scale
+		if not full_delivery: limit = mini(limit,receiver.limit(receiving_slot)-receiver.contents[receiving_slot].size())
+		target = receiver.jars[receiving_slot].global_position+Vector3.UP*0.72*receiving_scale
 	elif to_source:
 		target = game.centers[0]+Vector3.UP*game.source_peak(game.source.size()+limit)
 	else:
-		if machine.destination(slot)==0 and machine.single_color_pile()!=pile: return false
+		if machine.destination(slot)==0 and machine.load_color(slot)!=pile: return false
 		var shade: int = pile-1
 		var mound = game.sorted_mounds[shade]
 		# Set clearance once for the entire load before the lift starts.
@@ -154,7 +161,7 @@ func release():
 				var radius := (mouth-Vector3(game.centers[0])).slide(Vector3.UP).length()
 				mouth.y = maxf(0.05,game.source_peak(game.source.size()+transit.size()+1)-0.58*radius)
 			else:
-				mouth += spread.limit_length(0.21*receiver.input_scale)
+				mouth += spread.limit_length(0.21*receiving_scale)
 			# A player can aim at an elevated hopper. Leave enough time
 			# to crest the rim and arrive moving downward.
 			var duration := sqrt(maxf(0.1,absf(start.origin.y-mouth.y))/14.7)
@@ -192,7 +199,7 @@ func catch_stream(dt: float):
 			arrivals.append(pose)
 		else:
 			game.conceal(item[0])
-			receiver.contents[0].append(item[0])
+			receiver.contents[receiving_slot].append(item[0])
 			arrivals.append(pose)
 	transit = pending
 	if not arrivals: return
@@ -200,6 +207,9 @@ func catch_stream(dt: float):
 	if to_source:
 		game.layout()
 		if game.pour_ui_delay<=0: game.pour_ui_delay = 0.1
+		return
+	if receiving_slot > 0:
+		receiver.refresh_jar(receiving_slot)
 		return
 	var batch: MultiMesh = receiver.displays[0]
 	var index := batch.visible_instance_count
@@ -218,7 +228,7 @@ func advance_tip() -> bool:
 	if receiver and not full_delivery:
 		# The running belt frees slots after pickup. Reserve one per airborne
 		# bean, since those aren't in the receiver's contents yet.
-		var free: int = receiver.input_capacity-receiver.contents[0].size()-transit.size()
+		var free: int = receiver.limit(receiving_slot)-receiver.contents[receiving_slot].size()-transit.size()
 		limit = mini(load_count,sent+maxi(0,free))
 	var angle := Motion.pitch(time)
 	if limit<load_count: angle = minf(angle,2.28)
