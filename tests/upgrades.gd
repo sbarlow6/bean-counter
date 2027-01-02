@@ -61,7 +61,8 @@ func run():
 		game.carrying = m
 		game.player = Vector3(33,0,33)
 		game.pitch = -0.4
-		game.set_down()
+		game.update_view()
+		game.primary_action()
 		assert(game.grounded.has(original))
 		assert(original.get_node("Count").text=="1" and m.labels[k].text==m.jar_name(k))
 		m.detach(0)

@@ -48,10 +48,11 @@ func aim_socket(m, slot: int):
 	pose(target + Vector3.BACK * (5 if slot != 0 else -5))
 	face(target)
 
-func place(code: Key, x: float) -> bool:
+func place(button: Button, x: float) -> bool:
 	pose(Vector3(x,0,45))
 	var n: int = game.machines.size()
-	key(code)
+	key(KEY_TAB)
+	button.pressed.emit()
 	await wait_ticks(12)
 	if not check(game.preview_machine != null and game.preview_machine.valid,"preview "+str(n)): return false
 	game.primary_action()
@@ -71,9 +72,9 @@ func shop(m, nodes: Array) -> bool:
 		game.pickup_sliders[0].value = 95
 		game.pickup_sliders[1].value = 1
 		game.idle_delivery.button_pressed = false
-		var index: int = game.reject_choice.get_item_index(2)
-		game.reject_choice.select(index)
-		game.reject_choice.item_selected.emit(index)
+		game.reject_choice.pressed.emit()
+		game.delivery_map.choose(game.delivery_map.screen(2))
+		game.delivery_map.back.emit()
 		if not check(m.targets[0]==4 and m.output_percent==95 and m.reject_percent==1 and not m.deliver_when_idle and m.reject_receiver==game.machines[1],"gate and receiver "+stage): return false
 	elif m is Table.Optical:
 		game.color_choice.item_selected.emit(3)
@@ -113,7 +114,7 @@ func dock(m, slot: int) -> bool:
 func container(m, fill: bool) -> bool:
 	if not await grab(m,0): return false
 	pose(Vector3(25,0,48))
-	key(KEY_Q)
+	game.primary_action()
 	await wait_ticks(12)
 	if not check(game.grounded.has(m.jars[0]),"ground "+stage): return false
 	face(m.jars[0].global_position)
@@ -189,7 +190,9 @@ func manual() -> bool:
 	game.primary_action()
 	await wait_ticks(24)
 	if not check(game.delivered.has(bean),"hand delivery"): return false
-	key(KEY_G)
+	key(KEY_TAB)
+	game.upgrade.pressed.emit()
+	key(KEY_TAB)
 	if not check(game.capacity==2,"grab upgrade"): return false
 	pose(Vector3(0,0,4))
 	game.primary_action()
@@ -199,7 +202,9 @@ func manual() -> bool:
 	var delivered: int = game.delivered.size()
 	begin("sheet_pan")
 	pose(Vector3(0,0,4))
-	key(KEY_P)
+	key(KEY_TAB)
+	game.pan_button.pressed.emit()
+	key(KEY_TAB)
 	game.primary_action()
 	if not check(await until(func(): return game.pan.ready_to_empty,600),"scoop and sort"): return false
 	var count: int = game.pan.cargo.size()
@@ -207,14 +212,14 @@ func manual() -> bool:
 		pose(game.centers[i])
 		game.primary_action()
 		await wait_ticks(10)
-	key(KEY_P)
+	key(KEY_1)
 	return check(not game.pan.visible and game.delivered.size()==count+delivered and count>0,"unload pan")
 
 func swap_jars(m) -> bool:
 	begin("ground_output")
 	if not await grab(m,1): return false
 	pose(Vector3(-20,0,46))
-	key(KEY_Q)
+	game.primary_action()
 	var first = m.jars[1]
 	if not check(game.grounded.has(first),"set aside output"): return false
 	begin("swap")
@@ -237,9 +242,9 @@ func run(table) -> bool:
 	await wait_ticks(5)
 	if not await manual(): return false
 	begin("construction")
-	if not await place(KEY_B,-14): return false
-	if not await place(KEY_O,0): return false
-	if not await place(KEY_I,14): return false
+	if not await place(game.sorter_button,-14): return false
+	if not await place(game.optical_button,0): return false
+	if not await place(game.industrial_button,14): return false
 	var arduino = game.machines[0]
 	var optical = game.machines[1]
 	var industrial = game.machines[2]

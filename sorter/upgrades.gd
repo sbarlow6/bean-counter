@@ -17,16 +17,13 @@ var hover := -1
 
 func setup(table):
 	game = table
-	table.place(self,PRESET_CENTER,Vector2(-440,-300),Vector2(880,600),16,table.shade_layer)
 	var button := Button.new()
-	table.place(button,0,Vector2(350,538),Vector2(180,42),17,self)
-	button.text = "Back   ·   Esc"
+	table.setup_sorter_panel(self,button)
 	button.pressed.connect(back)
 	mouse_exited.connect(func():
 		hover = -1
 		queue_redraw()
 	)
-	hide()
 
 func back():
 	hide()

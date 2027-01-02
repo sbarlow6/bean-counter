@@ -15,6 +15,9 @@ class Grain:
 
 var game
 var machine
+var slot := 0
+var container_limit: int
+var targets := {}
 var tool: Node3D
 var rest: Transform3D
 var slope := PackedFloat32Array()
@@ -38,14 +41,16 @@ var spilled := 0
 const REACH := 0.32
 const LIFT := 0.46
 
-func _init(table, point: Vector3, jar_machine = null):
+func _init(table, point: Vector3, jar_machine = null, jar_slot := 0):
 	game = table
 	machine = jar_machine
-	tool = machine.jars[0] if machine else game.pan
+	slot = jar_slot
+	tool = machine.jars[slot] if machine else game.pan
 	rest = tool.transform
 	contact = Transform3D(Basis(Vector3.UP,game.yaw),point)
-	scale_factor = machine.input_scale if machine else 1.0
-	capacity = machine.input_capacity-machine.contents[0].size() if machine else game.pan.CAPACITY
+	scale_factor = (machine.input_scale if slot==0 else machine.jar_scale) if machine else 1.0
+	container_limit = machine.limit(slot) if machine else game.pan.capacity
+	capacity = container_limit-machine.contents[slot].size() if machine else container_limit
 	duration = (0.88 if scale_factor>1 else 0.62) if machine else 0.48
 	rim = 0.71 if machine else 0.082
 	radius = (0.48 if scale_factor>1 else 0.36) if machine else game.pan.WIDTH/2
@@ -181,8 +186,8 @@ func store_bean(g: Grain):
 	caught.append(b)
 	game.conceal(b)
 	if machine:
-		var index: int = machine.contents[0].size()
-		machine.contents[0].append(b)
+		var index: int = machine.contents[slot].size()
+		machine.contents[slot].append(b)
 		settled[index] = [local,elapsed]
 	else:
 		game.attach_visual(b,tool).transform = local
@@ -219,7 +224,7 @@ func integrate(g: Grain, dt: float) -> bool:
 			if absf(g.p.z)>game.pan.LIP-r:
 				g.p.z = signf(g.p.z)*(game.pan.LIP-r)
 				g.v.z *= -0.35
-		var floor_y: float = -0.56+1.08*float(machine.contents[0].size())/machine.input_capacity if machine else 0.061
+		var floor_y: float = -0.56+1.08*float(machine.contents[slot].size())/container_limit if machine else 0.061
 		if g.p.y <= floor_y:
 			g.p.y = floor_y
 			g.v.y *= -0.17
@@ -238,12 +243,17 @@ func integrate(g: Grain, dt: float) -> bool:
 
 func settle_load():
 	if machine:
-		var batch: MultiMesh = machine.displays[0]
-		machine.refresh_jar(0)
+		var batch: MultiMesh = machine.displays[slot]
+		var previous := batch.visible_instance_count
+		machine.refresh_jar(slot)
+		# Detached outputs use the final pose of each recorded drop.
+		if slot > 0:
+			for index in range(previous,batch.visible_instance_count):
+				targets[index] = batch.get_instance_transform(index)
 		for i in settled.keys():
 			var f = settled[i]
 			var t := smoothstep(0,0.19,elapsed-f[1])
-			var settled_pose: Transform3D = f[0].interpolate_with(machine.input_poses[i],t)
+			var settled_pose: Transform3D = f[0].interpolate_with(machine.input_poses[i] if slot == 0 else targets[i],t)
 			settled_pose.origin.y += absf(sin(t*TAU))*(1-t)*0.07/scale_factor
 			batch.set_instance_transform(i,settled_pose)
 			if t>=1: settled.erase(i)
