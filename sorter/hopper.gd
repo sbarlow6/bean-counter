@@ -2,7 +2,19 @@ extends RefCounted
 
 const DATA = preload("hopper_paths.res")
 var paths: Array
-var moving := {}
+class Fall:
+	var start: Transform3D
+	var current: Transform3D
+	var age: float
+	var duration: float
+
+	func _init(pose: Transform3D, delay: float, seconds: float):
+		start = pose
+		current = pose
+		age = -delay
+		duration = seconds
+
+var moving: Dictionary[int, Fall] = {}
 # In-flight beans remain owned by the input until their output accepts them.
 # They occupy the tail of contents in reverse delivery order.
 var exits: Array[Transform3D] = []
@@ -41,7 +53,7 @@ func release(machine, span: float):
 		batch.set_instance_transform(dst,start)
 		var fast: bool = machine.input_scale>1
 		var delay := float(j)/path.size()*(0.07 if fast else 0.22)
-		moving[dst] = { "start":start, "current":start, "age":-delay, "duration":0.13 if fast else 0.28 }
+		moving[dst] = Fall.new(start,delay,0.13 if fast else 0.28)
 	feed[count-1] = departing
 	batch.visible_instance_count = count-1
 	origin.origin = machine.sockets[0]+origin.origin*machine.input_scale
@@ -49,18 +61,25 @@ func release(machine, span: float):
 	exits.append(origin)
 	spans.append(span)
 
+func start_fall(index: int, pose: Transform3D, seconds: float):
+	moving[index] = Fall.new(pose,0.0,seconds)
+
 func advance(machine,dt: float):
+	if moving.is_empty(): return
+	var poses: Array[Transform3D] = machine.input_poses
+	var batch: MultiMesh = machine.displays[0]
+	var height: float = 0.021/machine.input_scale
 	for i in moving.keys():
-		var fall = moving[i]
+		var fall: Fall = moving[i]
 		fall.age += dt
 		if fall.age<0: continue
 		var t := minf(1,fall.age/fall.duration)
-		var pose: Transform3D = fall.start.interpolate_with(machine.input_poses[i],smoothstep(0,0.85,t))
+		var pose := fall.start.interpolate_with(poses[i],smoothstep(0,0.85,t))
 		var shake := sin(t*TAU*1.5)*(1-t)
-		pose.origin.y += absf(shake)*0.021/machine.input_scale
+		pose.origin.y += absf(shake)*height
 		pose.basis = pose.basis.rotated(Vector3.FORWARD,shake*0.19)
 		fall.current = pose
-		machine.displays[0].set_instance_transform(i,pose)
+		batch.set_instance_transform(i,pose)
 		if t>=1: moving.erase(i)
 
 func deliver(feed: Array):

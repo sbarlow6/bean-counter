@@ -29,7 +29,7 @@ var reject_slot := 2
 var target := 0
 var rates := RATES
 var belt_slots := BELT_SLOTS
-var stream := []
+var stream := MultiMesh.new()
 var lamp: MeshInstance3D
 
 func _init():
@@ -46,11 +46,14 @@ func destination(i: int) -> int:
 func build(table):
 	bind_structure(table)
 	lamp = get_node_or_null("Lamp")
-	for j in belt_slots:
-		var bean = mesh_part(self,game.batch.mesh,Vector3.ZERO,"ffffff")
-		bean.scale = Vector3.ONE*BUCKETS.BEAN_SCALE
-		bean.hide()
-		stream.append(bean)
+	stream.transform_format = MultiMesh.TRANSFORM_3D
+	stream.use_colors = true
+	stream.mesh = game.batch.mesh
+	stream.instance_count = belt_slots
+	stream.visible_instance_count = 0
+	var belt := MultiMeshInstance3D.new()
+	belt.multimesh = stream
+	add_child(belt)
 	prepare_preview()
 
 func new_display(i: int) -> MultiMesh:
@@ -207,10 +210,8 @@ func update_stream(state: String, interval: float, feed: Array):
 	lamp.material_override.albedo_color = Color(game.COLORS[target])
 	# Every belt model corresponds to one bean already out of the stack.
 	var upcoming := [0,contents[1].size(),contents[reject_slot].size()]
-	for j in belt_slots:
-		var model: MeshInstance3D = stream[j]
-		model.visible = not away(0) and j<hopper.exits.size()
-		if not model.visible: continue
+	stream.visible_instance_count = 0 if away(0) else hopper.exits.size()
+	for j in stream.visible_instance_count:
 		var bean = feed[-1-j]
 		var t := clampf(1.0-(j+1-elapsed/interval)/hopper.spans[j],0,1)
 		var k := route(bean)
@@ -238,5 +239,5 @@ func update_stream(state: String, interval: float, feed: Array):
 			else:
 				outlet.origin = start
 				pose = outlet.interpolate_with(pose,(t-BELT_START)/(join-BELT_START))
-		model.material_override.albedo_color = Color(game.COLORS[bean.get_meta("shade")])
-		model.transform = pose
+		stream.set_instance_color(j,Color(game.COLORS[bean.get_meta("shade")]))
+		stream.set_instance_transform(j,pose)

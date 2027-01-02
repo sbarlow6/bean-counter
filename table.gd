@@ -114,8 +114,25 @@ static func bean_mesh() -> ArrayMesh:
 	var mat := StandardMaterial3D.new()
 	mat.vertex_color_use_as_albedo = true
 	mat.roughness = 0.54
-	surface.set_material(mat)
-	return surface.commit()
+	# Reuse the same positions, normals and hilum colors when a bean is
+	# only a few pixels wide. The renderer selects by projected error.
+	var lods := {}
+	for step in [2, 3]:
+		var indices := PackedInt32Array()
+		var rings := [0,2,4,6,8,10,12,14] if step == 2 else [0,3,7,11,14]
+		var sides := [0,1,3,5,7,9] if step == 2 else [0,2,5,8]
+		for i in rings.size()-1:
+			for j in sides.size():
+				var a: int = rings[i]*10+sides[j]
+				var b: int = rings[i]*10+sides[(j+1)%sides.size()]
+				var offset: int = (rings[i+1]-rings[i])*10
+				if i > 0: indices.append_array(PackedInt32Array([a,b,a+offset]))
+				if i < rings.size()-2: indices.append_array(PackedInt32Array([b,b+offset,a+offset]))
+		lods[0.012 if step == 2 else 0.03] = indices
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,surface.commit_to_arrays(),[],lods)
+	mesh.surface_set_material(0,mat)
+	return mesh
 
 func box(pos: Vector3, size: Vector3, visible_mesh := false):
 	var wall := StaticBody3D.new()
@@ -787,14 +804,17 @@ func _unhandled_input(event):
 		pitch = clampf(pitch-event.screen_relative.y*sensitivity,-1.52,1.45)
 		update_view()
 	elif event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT and event.pressed:
-		if machine_action():
-			return
-		if pan.visible:
-			use_pan()
-		elif held:
-			drop()
-		else:
-			pick()
+		primary_action()
+
+func primary_action():
+	if machine_action():
+		return
+	if pan.visible:
+		use_pan()
+	elif held:
+		drop()
+	else:
+		pick()
 
 
 func toggle_pan():
@@ -920,6 +940,22 @@ func advance_jump(dt: float):
 		jump_velocity = 0.0
 		jumps_used = 0
 
+func walk(move: Vector3, dt: float):
+	player += move.normalized().rotated(Vector3.UP,yaw)*dt*10
+	player = player.clamp(-WALK_EXTENT,WALK_EXTENT)
+	for machine in machines:
+		var local: Vector3 = machine.to_local(player)
+		var spine := Vector3(0,0,clampf(local.z,machine.spine_start,machine.spine_end))
+		var offset := local-spine
+		if offset.length()<3.25:
+			player = machine.to_global(spine+offset.normalized()*3.25)
+	for machine in machines:
+		if machine.rover:
+			var delta: Vector3 = player-machine.rover.position
+			if delta.length() < 1.35:
+				player = machine.rover.position+delta.normalized()*1.35
+	update_view()
+
 func _physics_process(dt):
 	frame_monitor.begin_tick()
 	if pour_ui_delay>0:
@@ -962,20 +998,7 @@ func _physics_process(dt):
 				update_view()
 		if not grabbing and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 			var move := Vector3(float(Input.is_physical_key_pressed(KEY_D))-float(Input.is_physical_key_pressed(KEY_A)),0,float(Input.is_physical_key_pressed(KEY_S))-float(Input.is_physical_key_pressed(KEY_W)))
-			player += move.normalized().rotated(Vector3.UP,yaw)*dt*10
-			player = player.clamp(-WALK_EXTENT,WALK_EXTENT)
-			for machine in machines:
-				var local: Vector3 = machine.to_local(player)
-				var spine := Vector3(0,0,clampf(local.z,machine.spine_start,machine.spine_end))
-				var offset := local-spine
-				if offset.length()<3.25:
-					player = machine.to_global(spine+offset.normalized()*3.25)
-			for machine in machines:
-				if machine.rover:
-					var delta: Vector3 = player-machine.rover.position
-					if delta.length() < 1.35:
-						player = machine.rover.position+delta.normalized()*1.35
-			update_view()
+			walk(move,dt)
 		if pan.visible:
 			update_pan(dt)
 		elif held:

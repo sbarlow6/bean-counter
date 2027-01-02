@@ -119,6 +119,7 @@ func build_landing_pad():
 	var bar := BoxMesh.new()
 	bar.size = Vector3(0.8,0.02,0.15)
 	game.part(pad,bar,Vector3.UP*0.08,Color("63dce1"))
+	batch_trim(pad)
 
 func bind_structure(table):
 	game = table
@@ -167,9 +168,37 @@ func place():
 		m.material_override = saved[m]
 		m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	saved.clear()
+	batch_trim(self)
+	for jar in jars: batch_trim(jar)
 	for caption in labels: caption.show()
 	for jar in jars: jar.get_node("Count").show()
 	status.text = "READY"
+
+# Merge fixed, flat-colored parts once, after the preview material is gone.
+# Each jar keeps its own local geometry for pickup, swaps and drone delivery.
+func batch_trim(parent: Node3D):
+	var groups := {}
+	for child in parent.get_children():
+		var part := child as MeshInstance3D
+		if not part or not part.visible or not part.mesh is PrimitiveMesh: continue
+		if part == wheel or part in stripes or part.name.begins_with("Lamp"): continue
+		var mat := part.material_override as StandardMaterial3D
+		if not mat or mat.albedo_texture or mat.shading_mode != BaseMaterial3D.SHADING_MODE_PER_PIXEL: continue
+		var key := [mat.albedo_color,mat.transparency,mat.roughness,mat.metallic,mat.cull_mode]
+		if not groups.has(key): groups[key] = []
+		groups[key].append(part)
+	for group in groups.values():
+		if group.size() < 2: continue
+		var surface := SurfaceTool.new()
+		for part in group:
+			surface.append_from(part.mesh,0,part.transform)
+			part.hide()
+		var merged := MeshInstance3D.new()
+		# Drone cargo duplicates the jar and resolves children by name.
+		merged.name = "Trim_" + str(group[0].name).replace("@","_")
+		merged.mesh = surface.commit()
+		merged.material_override = group[0].material_override
+		parent.add_child(merged)
 
 func make_jar(i: int, jar: Node3D):
 	sockets.append(jar.position)

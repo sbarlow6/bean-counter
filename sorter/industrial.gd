@@ -66,19 +66,13 @@ func update_stream(state: String, interval: float, feed: Array):
 		for light in lights[i]:
 			light.material_override.albedo_color = Color(game.COLORS[targets[i]])
 	var upcoming := [0,0,0,0,0]
-	for j in belt_slots:
-		var model: MeshInstance3D = stream[j]
-		model.visible = not away(0) and j<hopper.exits.size()
-		if not model.visible: continue
+	stream.visible_instance_count = 0 if away(0) else hopper.exits.size()
+	for j in stream.visible_instance_count:
 		var bean = feed[-1-j]
 		var k := route(bean)
 		var index := output_track(contents[k].size()+upcoming[k])
 		upcoming[k] += 1
 		var t := clampf(1.0-(j+1-elapsed/interval)/hopper.spans[j],0,1)
-		var level: int = speed_level if fill_level[k]<0 else fill_level[k]
-		var entry := run_pose(k,index,level,RUNS.frame_at(level,0))
-		entry.origin = sockets[k]+entry.origin*jar_scale
-		entry.basis = entry.basis.scaled(Vector3.ONE*BUCKETS.BEAN_SCALE)
 		var pose := hopper.outlet(j,minf(1,t/0.12),sockets[0],input_scale)
 		# Spread successive beans over the width of the slide.
 		var lane := Vector3.RIGHT*0.74*sin((bean.get_instance_id()%10007)*2.399963)
@@ -98,8 +92,12 @@ func update_stream(state: String, interval: float, feed: Array):
 				pose.origin.y += 0.65*u*(1-u)
 			else:
 				var u := (t-drop)/(1.0-drop)
+				var level: int = speed_level if fill_level[k]<0 else fill_level[k]
+				var entry := run_pose(k,index,level,RUNS.frame_at(level,0))
+				entry.origin = sockets[k]+entry.origin*jar_scale
+				entry.basis = entry.basis.scaled(Vector3.ONE*BUCKETS.BEAN_SCALE)
 				pose = pose.interpolate_with(entry,u)
 				pose.origin = tip.lerp(entry.origin,u)
 				pose.origin.y = lerpf(tip.y,entry.origin.y,u*u)
-		model.material_override.albedo_color = Color(game.COLORS[bean.get_meta("shade")])
-		model.transform = pose
+		stream.set_instance_color(j,Color(game.COLORS[bean.get_meta("shade")]))
+		stream.set_instance_transform(j,pose)
