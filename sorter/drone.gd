@@ -61,7 +61,12 @@ func create_cargo():
 	cargo.game = game
 	cargo.jar_scale = machine.input_scale if air else machine.jar_scale
 	var i := 0 if air else 1
-	var jar: Node3D = machine.jars[i].duplicate()
+	# A recently used jar may still have a temporary spatial audio player.
+	# Copy only the shell, labels and bean display into the spare.
+	var jar := Node3D.new()
+	for child in machine.jars[i].get_children():
+		if child is VisualInstance3D:
+			jar.add_child(child.duplicate())
 	jar.get_node("Count").text = "0"
 	add_child(jar)
 	var visual := jar.get_node("Beans") as MultiMeshInstance3D

@@ -211,8 +211,7 @@ func catch_stream(dt: float):
 		var start: Transform3D = local*arrival
 		batch.set_instance_transform(index,start)
 		var depth: float = maxf(0.05,start.origin.y-receiver.input_poses[index].origin.y)
-		receiver.hopper.moving[index] = {"start":start,"current":start,"age":0.0,
-			"duration":sqrt(depth*receiver.input_scale/14.7)}
+		receiver.hopper.start_fall(index,start,sqrt(depth*receiver.input_scale/14.7))
 		index += 1
 
 func advance_tip() -> bool:

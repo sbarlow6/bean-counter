@@ -79,6 +79,7 @@ func run():
 				assert(m.route(bean)==k)
 		assert(m.falling[2].size()>1)
 		var queued := m.hopper.exits.size()
+		assert(m.stream.visible_instance_count == queued)
 		var feed_count: int = m.contents[0].size()
 		m.detach(2)
 		m.tick(m.remaining_time())

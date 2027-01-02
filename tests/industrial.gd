@@ -42,12 +42,15 @@ func run():
 		for frame in 60: m.tick(1.0/60)
 		remaining -= rate
 		assert(m.contents[0].size()==remaining)
+		assert(m.stream.visible_instance_count == m.hopper.exits.size())
+		assert(m.stream.visible_instance_count > 0)
 	assert(game.prices()[0]==-1 and game.coins==0)
 	game.change_gate(3,0)
 	assert(m.targets==[4,1,2])
 	game.close_shop()
 	for frame in 2400: m.tick(1.0/60)
 	assert(m.contents[0].is_empty())
+	assert(m.stream.visible_instance_count == 0)
 	var seen := {}
 	for k in range(1,5):
 		assert(m.contents[k].size()==(800 if k==4 else 400))
