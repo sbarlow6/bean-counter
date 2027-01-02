@@ -93,6 +93,8 @@ func advance_swap(dt: float, full: Node3D, spare: Node3D) -> bool:
 var source_offset := Vector3.ZERO
 var pour_lane: PackedVector3Array
 var lane_retry := 0.0
+var lane_wait := 0.0
+var requested_lane: PackedVector3Array
 
 func make_lane(start: Vector3, aim: Vector3) -> PackedVector3Array:
 	var forward := (aim-start).normalized()
@@ -104,10 +106,11 @@ func make_lane(start: Vector3, aim: Vector3) -> PackedVector3Array:
 
 func lane_clear(lane: PackedVector3Array, others: Array) -> bool:
 	for other in others:
+		var occupied: PackedVector3Array = other.requested_lane if other.lane_wait>0 else other.pour_lane
 		for i in [0,2]:
 			for j in [0,2]:
 				var points := Geometry3D.get_closest_points_between_segments(
-					lane[i],lane[i+1],other.pour_lane[j],other.pour_lane[j+1])
+					lane[i],lane[i+1],occupied[j],occupied[j+1])
 				var gap: float = size*(0.49 if i==0 else 0.87) + other.size*(0.49 if j==0 else 0.87)
 				if points[0].distance_to(points[1]) < gap+0.08: return false
 	return true
@@ -120,12 +123,20 @@ func overlaps_cut(aim: Vector3, start: Vector3, finish: Vector3, bucket_size: fl
 	return pair[0].distance_squared_to(pair[1])<gap*gap
 
 func source_lane_available(dt: float) -> bool:
+	lane_wait += dt
 	lane_retry -= dt
 	if lane_retry > 0: return false
 	var center: Vector3 = game.centers[0]
 	var start := drone.position.slide(Vector3.UP)
 	var radial := (start-center).slide(Vector3.UP)
 	var preferred := radial.normalized()*minf(game.radii[0]*0.80,radial.length()*0.80)
+	# Space wide industrial jars around the rim so four can tip concurrently.
+	var spacing_radius: float = game.radii[0]*0.95
+	var wide := size>2 and spacing_radius*sqrt(2.0)>1.74*size+0.1
+	if wide:
+		var angle := snappedf(atan2(radial.z,radial.x),PI/2)
+		preferred = Vector3(cos(angle),0,sin(angle))*spacing_radius
+	requested_lane = make_lane(start,center+preferred)
 	var others := []
 	var cuts := []
 	for m in game.machines:
@@ -139,11 +150,16 @@ func source_lane_available(dt: float) -> bool:
 				var rim: Vector3 = f.standby.slide(Vector3.UP)
 				cuts.append([rim,rim,f.size])
 		var peer = m.rover
-		if not peer or peer == drone or peer.phase != peer.POUR or not peer.delivery.to_source:
-			continue
-		others.append(peer.delivery)
+		if not peer or peer == drone: continue
+		if peer.phase==peer.POUR and peer.delivery.to_source:
+			others.append(peer.delivery)
+		# Reserve the preferred lane for an older request after a long wait.
+		elif peer.phase==peer.OUTBOUND and peer.delivery.lane_wait>maxf(8,lane_wait):
+			others.append(peer.delivery)
 	# Search both ways around the near half of the pile before yielding.
-	for step in [0,1,-1,2,-2,3,-3,4,-4,5,-5,6,-6]:
+	var steps := [0,1,-1,2,-2,3,-3,4,-4,5,-5,6,-6]
+	if wide: steps = [0,1,-1,2,-2,3,-3,4,-4]
+	for step in steps:
 		source_offset = preferred.rotated(Vector3.UP,step*PI/12)
 		pour_lane = make_lane(start,center+source_offset)
 		if not lane_clear(pour_lane,others): continue
@@ -152,7 +168,9 @@ func source_lane_available(dt: float) -> bool:
 			if overlaps_cut(center+source_offset,cut[0],cut[1],cut[2]):
 				clear = false
 				break
-		if clear: return true
+		if clear:
+			lane_wait = 0
+			return true
 	lane_retry = 0.25
 	return false
 

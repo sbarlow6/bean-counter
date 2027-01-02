@@ -33,6 +33,7 @@ const Optical := preload("res://sorter/optical.gd")
 var optical_button := Button.new()
 const Machine := preload("res://sorter/machine.gd")
 var machines := []
+var rover_map
 var sorter_cheat_until := -1
 var preview_machine: Machine
 var carrying: Machine
@@ -137,6 +138,8 @@ func box(pos: Vector3, size: Vector3, visible_mesh := false):
 
 var sounds := preload("res://audio/effects.gd").new()
 
+var frame_monitor := preload('res://frame_monitor.gd').new()
+
 func _ready():
 	add_child(sounds)
 	COUNT = randi_range(minimum_beans,maximum_beans)
@@ -182,6 +185,8 @@ func _ready():
 	build_shop()
 	shade_layer.hide()
 	refresh()
+	add_child(frame_monitor)
+
 func restart():
 	get_tree().reload_current_scene()
 
@@ -916,24 +921,33 @@ func advance_jump(dt: float):
 		jumps_used = 0
 
 func _physics_process(dt):
+	frame_monitor.begin_tick()
 	if pour_ui_delay>0:
 		pour_ui_delay -= dt
 		if pour_ui_delay<=0: refresh()
 	advance_fills()
+	frame_monitor.mark(0)
 	update_mound(dt)
+	frame_monitor.mark(1)
 	if not finished:
 		elapsed += dt
 		for machine in machines:
 			var before_tick: int = machine.contents[0].size()
+			var started := Time.get_ticks_usec() if frame_monitor.benchmark_frame.is_valid() else 0
 			machine.tick(dt)
+			if started:
+				var kind := 2 if machine is Industrial else (1 if machine is Optical else 0)
+				frame_monitor.sorter_us[kind] += Time.get_ticks_usec() - started
 			if machine is Industrial and selected_machine==machine:
 				for i in 3:
 					gate_choices[i].disabled = machine.away(i+1) or not machine.contents[i+1].is_empty()
 			if not machine is Optical and machine.contents[0].size() < before_tick:
 				sounds.machine_effect(machine, "sorter")
 				sounds.machine_effect(machine, "jar")
+		frame_monitor.mark(2)
 		for worker in workers:
 			step_worker(worker,dt)
+		frame_monitor.mark(3)
 		if grabbing:
 			grab_bar.value = 1.0-grabbing.remaining_time()/grab_duration
 			if grabbing.pending_take < 0:
@@ -979,16 +993,19 @@ func _physics_process(dt):
 			loose[b].position = b.position + Vector3.UP*0.25
 		if loose:
 			hint.text += "    ·    %d loose" % loose.size()
+	frame_monitor.mark(4)
 	advance_player_pour(dt)
 	for b in flights.keys():
 		if sorted_mounds[b.get_meta("shade")].advance(self,b,flights[b],dt):
 			flights.erase(b)
+	frame_monitor.mark(5)
 	for b in active.keys():
 		render_body(b)
 		active[b] += dt
 		var resting: bool = active[b] > 1.25 and b.proxy.linear_velocity.length_squared() < 0.01 and b.proxy.angular_velocity.length_squared() < 0.12
 		if b.proxy.sleeping or resting:
 			settle(b)
+	frame_monitor.mark(6)
 
 func buy_grab():
 	if finished or capacity > grab_prices.size() or coins < grab_prices[capacity-1]:

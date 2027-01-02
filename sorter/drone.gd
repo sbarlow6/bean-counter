@@ -11,7 +11,10 @@ var idle_time := 0.0
 var phase := IDLE
 var slot := -1
 var base := Vector3.ZERO
-var grid := AStarGrid2D.new()
+var motor
+var rear_attempted := false
+var rear_target := Vector2.ZERO
+var rear_time := 0.0
 var path := PackedVector2Array()
 var retry := 0.0
 var delivery
@@ -101,10 +104,8 @@ func setup(owner_machine, flying: bool):
 		flight = preload("flight.gd").new(self,body)
 	else:
 		delivery = preload("delivery.gd").new(self)
-		var limit: int = game.WALK_LIMIT
-		grid.region = Rect2i(-limit,-limit,2*limit+1,2*limit+1)
-		grid.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_ONLY_IF_NO_OBSTACLES
-		grid.update()
+		if not game.rover_map: game.rover_map = preload("rover_map.gd").new(game)
+		motor = preload("rover_motor.gd").new(self,body)
 		base = machine.to_global(machine.dock_position())
 	position = base
 
@@ -380,46 +381,6 @@ func dock_jar(jar: Node3D):
 func flat(p: Vector3) -> Vector2:
 	return Vector2(p.x,p.z)
 
-func traffic() -> Array:
-	var obstacles := [[flat(game.player),1.6]]
-	for w in game.workers:
-		var center := flat(w.cart.position)
-		obstacles.append([center,2.35])
-		if w.phase == 1 or w.phase == 3:
-			var target := flat(game.dock(w,1 if w.phase == 1 else 0))
-			obstacles.append([center.move_toward(target,1.8),2.35])
-	for m in game.machines:
-		if m.rover and m.rover != self:
-			obstacles.append([flat(m.rover.position),1.9])
-	return obstacles
-
-func block_disk(center: Vector2, radius: float):
-	var extent := ceili(radius)
-	var cell := Vector2i(center.round())
-	for x in range(-extent,extent+1):
-		for y in range(-extent,extent+1):
-			var p := cell+Vector2i(x,y)
-			if grid.is_in_boundsv(p) and Vector2(p).distance_to(center) < radius:
-				grid.set_point_solid(p)
-
-func route(goal: Vector2, obstacles: Array):
-	grid.fill_solid_region(grid.region,false)
-	for m in game.machines:
-		for point in m.footprint():
-			block_disk(flat(point),3.35)
-	for jar in game.grounded:
-		block_disk(flat(jar.position),1.1+0.56*jar.scale.x)
-	for i in 6:
-		block_disk(flat(game.centers[i]),game.radii[i]+0.55)
-	for obstacle in obstacles:
-		block_disk(obstacle[0],obstacle[1]+0.25)
-	var start := Vector2i(flat(position).round())
-	grid.set_point_solid(start,false)
-	# Partial paths stop at the accessible edge of a pile or occupied dock.
-	path = grid.get_point_path(start,Vector2i(goal.round()),true)
-	if path.size(): path.remove_at(0)
-	retry = 0.5
-
 func drive(dt: float):
 	var pile := delivery_pile
 	var goal := flat(base)
@@ -428,11 +389,29 @@ func drive(dt: float):
 		if receiver:
 			goal = flat(receiver.to_global(receiver.sockets[0]))
 			reach = 4.6
+			if not rear_attempted:
+				rear_attempted = true
+				# Bias toward the nearer rear corner, keeping the full arrival
+				# tolerance inside the arm's 4.6-unit reach.
+				var side := flat(receiver.global_basis.x).normalized()
+				var offset := clampf((flat(position)-goal).dot(side),-1.5,1.5)
+				rear_target = goal+flat(-receiver.global_basis.z).normalized()*4.15+side*offset
+				if motor.can_approach(self,rear_target):
+					rear_time = flat(position).distance_to(rear_target)/(6*speed_factor)+3.0
+			if rear_time>0:
+				rear_time -= dt
+				if rear_time>0 and flat(position).distance_to(rear_target)>0.16:
+					motor.advance(self,rear_target,0,dt)
+					return
+				retry = 0
 		else:
 			goal = flat(game.centers[pile])
 			reach = game.radii[pile]+1.7
 	var distance := flat(position).distance_to(goal)
 	if phase == OUTBOUND and distance <= reach:
+		rear_attempted = false
+		rear_time = 0
+		motor.stop()
 		if not receiver and pile == 0 and not delivery.source_lane_available(dt):
 			return
 		if delivery.begin():
@@ -446,22 +425,8 @@ func drive(dt: float):
 		retry = 0
 		return
 	if phase == RETURN and distance < 0.05:
+		motor.stop()
 		position = base
 		phase = LOWER
 		return
-	var obstacles := traffic()
-	retry -= dt
-	if retry <= 0:
-		route(goal,obstacles)
-	var dest := goal
-	if phase != RETURN or distance > 1.6:
-		if path.is_empty(): return
-		dest = path[0]
-	var here := flat(position)
-	var next := here.move_toward(dest,dt*6*speed_factor)
-	for obstacle in obstacles:
-		var center: Vector2 = obstacle[0]
-		if next.distance_to(center) < minf(obstacle[1],here.distance_to(center)):
-			return
-	position = Vector3(next.x,0,next.y)
-	if path.size() and next == path[0]: path.remove_at(0)
+	motor.advance(self,goal,reach,dt)
