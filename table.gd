@@ -783,7 +783,8 @@ func _unhandled_input(event):
 	if grabbing and not event is InputEventMouseMotion: return
 	if selected_machine:
 		if event is InputEventKey and event.pressed and event.physical_keycode == KEY_ESCAPE:
-			if upgrades.visible: upgrades.back()
+			if delivery_map.visible: close_map()
+			elif upgrades.visible: upgrades.back()
 			else: close_shop()
 		return
 	if finished:
@@ -1807,7 +1808,8 @@ var pickup_sliders := [HSlider.new(),HSlider.new()]
 var pickup_labels := [Label.new(),Label.new()]
 var gate_choices := [OptionButton.new(),OptionButton.new(),OptionButton.new()]
 var color_choice := OptionButton.new()
-var reject_choice := OptionButton.new()
+var reject_choice := Button.new()
+var delivery_map := preload("res://sorter/delivery_map.gd").new()
 var shop_panel := Panel.new()
 var shop_close := Button.new()
 var idle_delivery := CheckBox.new()
@@ -1819,6 +1821,12 @@ func panel_target() -> Machine:
 		if origin.z > m.panel_bounds.position.z and m.panel_bounds.intersects_segment(origin,origin+ray*REACH) != null:
 			return m
 	return null
+
+func setup_sorter_panel(panel: Control, button: Button):
+	place(panel,Control.PRESET_CENTER,Vector2(-440,-300),Vector2(880,600),16,shade_layer)
+	place(button,0,Vector2(350,538),Vector2(180,42),17,panel)
+	button.text = "Back   ·   Esc"
+	panel.hide()
 
 func build_shop():
 	ui.add_child(shade_layer)
@@ -1857,7 +1865,13 @@ func build_shop():
 	for color in NAMES:
 		color_choice.add_item("Output color · "+color)
 	color_choice.item_selected.connect(change_color)
-	reject_choice.item_selected.connect(change_receiver)
+	reject_choice.text = "Choose Delivery Destination"
+	setup_sorter_panel(delivery_map,delivery_map.done)
+	reject_choice.pressed.connect(func():
+		shop_panel.hide()
+		delivery_map.open(self,selected_machine)
+	)
+	delivery_map.back.connect(close_map)
 	place(idle_delivery,0,Vector2(24,384),Vector2(452,38),17,panel)
 	idle_delivery.text = "Deliver partial jars after 1 second idle"
 	idle_delivery.toggled.connect(func(enabled: bool):
@@ -1889,7 +1903,12 @@ func open_shop(machine: Machine):
 	hint.hide()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
+func close_map():
+	delivery_map.close()
+	shop_panel.show()
+
 func close_shop():
+	delivery_map.close()
 	selected_machine = null
 	shade_layer.hide()
 	reticle.show()
@@ -1902,28 +1921,8 @@ func prices() -> Array:
 		-1 if m.rover else delivery_price, -1 if m.flyer else input_price]
 
 func refresh_receivers(machine: Optical):
-	reject_choice.clear()
-	reject_choice.add_item("Rejects → Big pile",0)
-	for i in machines.size():
-		var other = machines[i]
-		if other == machine: continue
-		var kind := "Industrial" if other is Industrial else "Optical" if other is Optical else "Arduino"
-		reject_choice.add_item("Rejects → %s #%d input" % [kind,i+1],i+1)
-		if other == machine.reject_receiver:
-			reject_choice.select(reject_choice.item_count-1)
-	var pile := machine.matching_pile
-	if pile:
-		reject_choice.add_item("Rejects → %s pile" % NAMES[pile-1],machines.size()+pile)
-		if machine.reject_pile == pile:
-			reject_choice.select(reject_choice.item_count-1)
-	elif machine.reject_pile:
-		reject_choice.select(-1)
-		reject_choice.text = "Rejects → Waiting for %s" % NAMES[machine.reject_pile-1]
-
-func change_receiver(index: int):
-	var id := reject_choice.get_item_id(index)
-	selected_machine.reject_receiver = machines[id-1] if id > 0 and id <= machines.size() else null
-	selected_machine.reject_pile = maxi(0,id-machines.size())
+	if delivery_map.visible and delivery_map.source == machine:
+		delivery_map.refresh()
 
 func change_gate(index: int, gate: int):
 	var m := selected_machine as Industrial

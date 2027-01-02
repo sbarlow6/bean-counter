@@ -72,9 +72,9 @@ func shop(m, nodes: Array) -> bool:
 		game.pickup_sliders[0].value = 95
 		game.pickup_sliders[1].value = 1
 		game.idle_delivery.button_pressed = false
-		var index: int = game.reject_choice.get_item_index(2)
-		game.reject_choice.select(index)
-		game.reject_choice.item_selected.emit(index)
+		game.reject_choice.pressed.emit()
+		game.delivery_map.choose(game.delivery_map.screen(2))
+		game.delivery_map.back.emit()
 		if not check(m.targets[0]==4 and m.output_percent==95 and m.reject_percent==1 and not m.deliver_when_idle and m.reject_receiver==game.machines[1],"gate and receiver "+stage): return false
 	elif m is Table.Optical:
 		game.color_choice.item_selected.emit(3)
